@@ -1,805 +1,848 @@
-"""The world file: its SQLite schema, the read-only `View` that free actions get, and the `Txn` that timed actions
-change the world through. All SQL lives here, with `?` parameters."""
+"""SQLite campaign persistence: character sheet, clocks, places, NPCs, graves, hidden GM notes, and chat history."""
 
-import dataclasses
 import json
-import re
 import sqlite3
-from collections import Counter
-from collections.abc import Generator
-from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Self, assert_never, cast, final
+from typing import cast, final
 
-from vat_born.clock import Tick
-from vat_born.dice import Dice, Key, Odds, Stream
-from vat_born.events import (
-    AirRepaired,
-    Ate,
-    Body,
-    BreathChanged,
-    ClockAdvanced,
-    ClockStarted,
-    CloneWoke,
-    DrankFrom,
-    Fact,
-    ItemDropped,
-    ItemFilled,
-    ItemFound,
-    ItemHidden,
-    ItemTaken,
-    NeedsChanged,
-    PathAdded,
-    PcDied,
-    PcEscaped,
-    PcMoved,
-    PcWounded,
-    PlaceAdded,
-    PlaceSearchedBare,
-    PlaceVisited,
-    PredatorAttacked,
-    PredatorDrivenOff,
-    PredatorRetreated,
-    RepairWorked,
-    Rolled,
-    Sign,
-    SignLeft,
-    SignSeen,
-    TimePassed,
-    WorldCreated,
-    WoundsChanged,
-)
-from vat_born.hazards import Clock
-from vat_born.needs import Needs
-from vat_born.world import CharacterId, Direction, Exit, Item, ItemId, ItemKind, NodeId, Place, PlaceKind
+from vat_born.dice import Stat
+from vat_born.settings import Setting
 
-# SQL would sort the direction words alphabetically, so the order of a place's paths is set in Python instead.
-_DIRECTION_ORDER = {way: n for n, way in enumerate(Direction)}
+SCHEMA_VERSION = 1
 
-# The same goes for the clocks, whose names sort neither in `Clock` order nor usefully by stage.
-_CLOCK_ORDER = {clock: n for n, clock in enumerate(Clock)}
-
-
-def _signs(rows: list[tuple[str, int]]) -> tuple[Sign, ...]:
-    """Sign rows (clock, stage), sorted into clock then stage order."""
-    signs = (Sign(Clock(row[0]), row[1]) for row in rows)
-    return tuple(sorted(signs, key=lambda sign: (_CLOCK_ORDER[sign.clock], sign.stage)))
-
-
-# Bump this with any change to the schema. A world made under another version refuses to open: while worlds are
-# disposable there are no migrations.
-SCHEMA_VERSION = 12
+PHASES = ("dawn", "morning", "afternoon", "evening", "night")
+MAX_WOUNDS = 4
+MAX_SUPPLY = 5
 
 _SCHEMA = """
-CREATE TABLE world (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
-    seed INTEGER NOT NULL,
-    schema_version INTEGER NOT NULL,
-    tick INTEGER NOT NULL
+CREATE TABLE meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
 ) STRICT;
 
-CREATE TABLE nodes (
-    id INTEGER PRIMARY KEY,
-    layer TEXT NOT NULL,
-    kind TEXT NOT NULL,
-    name TEXT NOT NULL,
-    description TEXT NOT NULL,
-    water INTEGER NOT NULL CHECK (water IN (0, 1))
+CREATE TABLE campaign (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    setting_slug TEXT NOT NULL,
+    setting_title TEXT NOT NULL,
+    setting_prompt TEXT NOT NULL,
+    respawn_note TEXT NOT NULL,
+    starting_place TEXT NOT NULL,
+    day INTEGER NOT NULL,
+    phase TEXT NOT NULL,
+    created_at TEXT NOT NULL
 ) STRICT;
 
 CREATE TABLE characters (
-    id INTEGER PRIMARY KEY,
-    kind TEXT NOT NULL,
-    node INTEGER NOT NULL REFERENCES nodes (id),
-    thirst INTEGER NOT NULL,
-    hunger INTEGER NOT NULL,
-    fatigue INTEGER NOT NULL,
-    wounds INTEGER NOT NULL CHECK (wounds >= 0),
-    breath INTEGER NOT NULL CHECK (breath >= 0),
-    came_from INTEGER REFERENCES nodes (id)
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    background TEXT NOT NULL,
+    location TEXT NOT NULL,
+    grit INTEGER NOT NULL,
+    cunning INTEGER NOT NULL,
+    nerve INTEGER NOT NULL,
+    wit INTEGER NOT NULL,
+    wounds INTEGER NOT NULL,
+    supply INTEGER NOT NULL,
+    inventory_json TEXT NOT NULL,
+    conditions_json TEXT NOT NULL,
+    alive INTEGER NOT NULL,
+    cause_of_death TEXT NOT NULL DEFAULT ''
 ) STRICT;
 
-CREATE TABLE edges (
-    from_node INTEGER NOT NULL REFERENCES nodes (id),
-    to_node INTEGER NOT NULL REFERENCES nodes (id),
-    direction TEXT NOT NULL,
-    ticks INTEGER NOT NULL CHECK (ticks > 0),
-    PRIMARY KEY (from_node, direction)
-) STRICT;
-
--- One row per clone: the run counter (design §4) and where this one woke, which is its way home. DIED, CAUSE,
--- and DEATH_NODE are set when the clone dies; they are NULL while it lives.
-CREATE TABLE runs (
-    n INTEGER PRIMARY KEY,
-    pc INTEGER NOT NULL REFERENCES characters (id),
-    home INTEGER NOT NULL REFERENCES nodes (id),
-    started_tick INTEGER NOT NULL,
-    died INTEGER,
-    cause TEXT,
-    death_node INTEGER REFERENCES nodes (id)
-) STRICT;
-
--- The places a clone has been, kept for the next one (design §4: a new clone knows places, not details).
-CREATE TABLE visited (
-    node INTEGER PRIMARY KEY REFERENCES nodes (id),
-    tick INTEGER NOT NULL
-) STRICT;
-
--- Every item in the world. Each lies in a place, hidden in the place's search pool until a search turns it up and
--- then in the open, or is carried by a character. DRINKS is the water in it now, for the things that hold any.
-CREATE TABLE items (
-    id INTEGER PRIMARY KEY,
-    kind TEXT NOT NULL,
-    node INTEGER REFERENCES nodes (id),
-    holder INTEGER REFERENCES characters (id),
-    hidden INTEGER NOT NULL CHECK (hidden IN (0, 1)),
-    drinks INTEGER NOT NULL CHECK (drinks >= 0),
-    CHECK ((node IS NULL) <> (holder IS NULL)),
-    CHECK (hidden = 0 OR node IS NOT NULL)
-) STRICT;
-
--- The places each clone has searched until nothing was left. The knowledge is the clone's, not the world's: a new
--- clone has to search again (design §4: a new clone knows places, not details).
-CREATE TABLE searched_bare (
-    run INTEGER NOT NULL REFERENCES runs (n),
-    node INTEGER NOT NULL REFERENCES nodes (id),
-    tick INTEGER NOT NULL,
-    PRIMARY KEY (run, node)
-) STRICT;
-
--- Each hazard clock (design §7.2): its stage, the tick of its last change, and, for a clock being repaired, the
--- work done so far, in ticks.
 CREATE TABLE clocks (
-    clock TEXT PRIMARY KEY,
-    stage INTEGER NOT NULL CHECK (stage BETWEEN 0 AND 4),
-    since INTEGER NOT NULL,
-    progress INTEGER NOT NULL CHECK (progress >= 0)
+    name TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('threat', 'progress')),
+    filled INTEGER NOT NULL,
+    segments INTEGER NOT NULL,
+    visible INTEGER NOT NULL,
+    description TEXT NOT NULL
 ) STRICT;
 
--- The signs the clocks have left, one per clock and stage. A sign is in a place, or is heard (node NULL).
-CREATE TABLE signs (
-    clock TEXT NOT NULL REFERENCES clocks (clock),
-    stage INTEGER NOT NULL,
-    node INTEGER REFERENCES nodes (id),
-    tick INTEGER NOT NULL,
-    PRIMARY KEY (clock, stage)
+CREATE TABLE places (
+    name TEXT PRIMARY KEY,
+    description TEXT NOT NULL,
+    connections_json TEXT NOT NULL,
+    visited INTEGER NOT NULL,
+    notes TEXT NOT NULL,
+    gm_secrets TEXT NOT NULL
 ) STRICT;
 
--- The signs each clone has come across. Like a place searched bare, the knowledge is the clone's.
-CREATE TABLE signs_seen (
-    run INTEGER NOT NULL REFERENCES runs (n),
-    clock TEXT NOT NULL,
-    stage INTEGER NOT NULL,
-    tick INTEGER NOT NULL,
-    PRIMARY KEY (run, clock, stage)
+CREATE TABLE npcs (
+    name TEXT PRIMARY KEY,
+    location TEXT NOT NULL,
+    disposition TEXT NOT NULL,
+    description TEXT NOT NULL,
+    goals TEXT NOT NULL,
+    gm_secrets TEXT NOT NULL
 ) STRICT;
 
--- The attack under way, if any: the predator has the PC cornered in this place until it fights or flees.
-CREATE TABLE attack (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
-    node INTEGER NOT NULL REFERENCES nodes (id),
-    tick INTEGER NOT NULL
+CREATE TABLE gm_notes (
+    key TEXT PRIMARY KEY,
+    text TEXT NOT NULL
 ) STRICT;
 
--- Every fact, in order.
-CREATE TABLE log (
-    seq INTEGER PRIMARY KEY,
-    tick INTEGER NOT NULL,
+CREATE TABLE graves (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    character_name TEXT NOT NULL,
+    location TEXT NOT NULL,
+    cause_of_death TEXT NOT NULL,
+    day INTEGER NOT NULL,
+    gear_json TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    day INTEGER NOT NULL,
+    phase TEXT NOT NULL,
     kind TEXT NOT NULL,
-    payload TEXT NOT NULL
+    summary TEXT NOT NULL,
+    detail_json TEXT NOT NULL
 ) STRICT;
 
-CREATE TRIGGER log_no_update BEFORE UPDATE ON log
-BEGIN SELECT RAISE(ABORT, 'the event log is append-only'); END;
-
-CREATE TRIGGER log_no_delete BEFORE DELETE ON log
-BEGIN SELECT RAISE(ABORT, 'the event log is append-only'); END;
+CREATE TABLE messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+    content TEXT NOT NULL,
+    created_at TEXT NOT NULL
+) STRICT;
 """
 
 
-class WorldError(Exception):
-    """A world file can't be created or opened. The message is meant for the player."""
+class StoreError(RuntimeError):
+    """Raised when a campaign database cannot be opened or violates invariants."""
 
 
 @dataclass(frozen=True, slots=True)
-class LogEntry:
-    """One row of the event log, as stored."""
+class CampaignInfo:
+    setting_slug: str
+    setting_title: str
+    setting_prompt: str
+    respawn_note: str
+    starting_place: str
+    day: int
+    phase: str
 
-    tick: Tick
+
+@dataclass(frozen=True, slots=True)
+class Character:
+    id: int
+    name: str
+    background: str
+    location: str
+    grit: int
+    cunning: int
+    nerve: int
+    wit: int
+    wounds: int
+    supply: int
+    inventory: tuple[str, ...]
+    conditions: tuple[str, ...]
+    alive: bool
+    cause_of_death: str
+
+    def stat_value(self, stat: Stat) -> int:
+        match stat:
+            case Stat.GRIT:
+                return self.grit
+            case Stat.CUNNING:
+                return self.cunning
+            case Stat.NERVE:
+                return self.nerve
+            case Stat.WIT:
+                return self.wit
+
+    @property
+    def wound_label(self) -> str:
+        labels = ("Unhurt", "Bruised", "Wounded", "Badly Wounded", "Dead")
+        return labels[max(0, min(self.wounds, MAX_WOUNDS))]
+
+
+@dataclass(frozen=True, slots=True)
+class Clock:
+    name: str
     kind: str
-    payload: str
+    filled: int
+    segments: int
+    visible: bool
+    description: str
+
+    @property
+    def is_full(self) -> bool:
+        return self.filled >= self.segments
+
+    def pips(self) -> str:
+        done = min(self.filled, self.segments)
+        return "●" * done + "○" * (self.segments - done)
 
 
 @dataclass(frozen=True, slots=True)
-class ClockState:
-    """One hazard clock as it stands: its stage, the tick it last changed, and the repair work done on it."""
-
-    clock: Clock
-    stage: int
-    since: Tick
-    progress: int
+class Place:
+    name: str
+    description: str
+    connections: tuple[str, ...]
+    visited: bool
+    notes: str
+    gm_secrets: str
 
 
 @dataclass(frozen=True, slots=True)
-class PlaceWithKind:
-    """A place and its kind, as worldgen's tables and the clocks' signs pick places by."""
-
-    place: NodeId
-    kind: PlaceKind
-
-
-class View:
-    """Read access to the world. Outside a transaction SQLite holds the connection read-only, so a free action that
-    tries to write fails."""
-
-    def __init__(self, conn: sqlite3.Connection) -> None:
-        self._conn: sqlite3.Connection = conn
-
-    def seed(self) -> int:
-        row = cast("tuple[int] | None", self._conn.execute("SELECT seed FROM world").fetchone())
-        assert row is not None, "the world table is empty"
-        return row[0]
-
-    def tick(self) -> Tick:
-        row = cast("tuple[int] | None", self._conn.execute("SELECT tick FROM world").fetchone())
-        assert row is not None, "the world table is empty"
-        return Tick(row[0])
-
-    def run(self) -> int:
-        """The current clone's number, counting from 1."""
-        row = cast("tuple[int | None]", self._conn.execute("SELECT max(n) FROM runs").fetchone())
-        assert row[0] is not None, "no clone has woken"
-        return row[0]
-
-    def pc_place(self) -> Place:
-        row = cast(
-            "tuple[int, str, str, int] | None",
-            self._conn.execute(
-                "SELECT nodes.id, nodes.name, nodes.description, nodes.water FROM runs"
-                " JOIN characters ON characters.id = runs.pc"
-                " JOIN nodes ON nodes.id = characters.node"
-                " ORDER BY runs.n DESC LIMIT 1",
-            ).fetchone(),
-        )
-        assert row is not None, "no clone has woken"
-        return Place(NodeId(row[0]), row[1], row[2], bool(row[3]))
-
-    def pc(self) -> CharacterId:
-        """The current clone's character."""
-        row = cast(
-            "tuple[int] | None",
-            self._conn.execute("SELECT runs.pc FROM runs ORDER BY runs.n DESC LIMIT 1").fetchone(),
-        )
-        assert row is not None, "no clone has woken"
-        return CharacterId(row[0])
-
-    def next_pc(self) -> CharacterId:
-        """The character ID the next clone wakes as: one more than the highest so far."""
-        row = cast("tuple[int | None]", self._conn.execute("SELECT max(id) FROM characters").fetchone())
-        return CharacterId((row[0] or 0) + 1)
-
-    def needs(self) -> Needs:
-        """The current clone's needs: ticks since each was last answered."""
-        row = cast(
-            "tuple[int, int, int] | None",
-            self._conn.execute(
-                "SELECT characters.thirst, characters.hunger, characters.fatigue FROM runs"
-                " JOIN characters ON characters.id = runs.pc"
-                " ORDER BY runs.n DESC LIMIT 1",
-            ).fetchone(),
-        )
-        assert row is not None, "no clone has woken"
-        return Needs(*row)
-
-    def wounds(self) -> int:
-        """The current clone's wounds: the ticks of healing they have left."""
-        row = cast(
-            "tuple[int] | None",
-            self._conn.execute(
-                "SELECT characters.wounds FROM runs"
-                " JOIN characters ON characters.id = runs.pc"
-                " ORDER BY runs.n DESC LIMIT 1",
-            ).fetchone(),
-        )
-        assert row is not None, "no clone has woken"
-        return row[0]
-
-    def breath(self) -> int:
-        """The current clone's breath: ticks spent in bad air, eased by good air."""
-        row = cast(
-            "tuple[int] | None",
-            self._conn.execute(
-                "SELECT characters.breath FROM runs"
-                " JOIN characters ON characters.id = runs.pc"
-                " ORDER BY runs.n DESC LIMIT 1",
-            ).fetchone(),
-        )
-        assert row is not None, "no clone has woken"
-        return row[0]
-
-    def came_from(self) -> NodeId | None:
-        """Where the current clone last walked from, or None if it hasn't walked since it woke."""
-        row = cast(
-            "tuple[int | None] | None",
-            self._conn.execute(
-                "SELECT characters.came_from FROM runs"
-                " JOIN characters ON characters.id = runs.pc"
-                " ORDER BY runs.n DESC LIMIT 1",
-            ).fetchone(),
-        )
-        assert row is not None, "no clone has woken"
-        return None if row[0] is None else NodeId(row[0])
-
-    def dead(self) -> bool:
-        """Whether the current clone has died."""
-        row = cast(
-            "tuple[int | None] | None",
-            self._conn.execute("SELECT died FROM runs ORDER BY n DESC LIMIT 1").fetchone(),
-        )
-        assert row is not None, "no clone has woken"
-        return row[0] is not None
-
-    def attack(self) -> NodeId | None:
-        """Where the predator has the PC cornered, or None when no attack is under way."""
-        row = cast("tuple[int] | None", self._conn.execute("SELECT node FROM attack WHERE id = 1").fetchone())
-        return None if row is None else NodeId(row[0])
-
-    def exits(self, place: NodeId) -> tuple[Exit, ...]:
-        """The paths out of PLACE, in `Direction` order, each marked for whether its far end has been visited."""
-        rows = cast(
-            "list[tuple[str, int, int, str, int | None]]",
-            self._conn.execute(
-                "SELECT edges.direction, edges.to_node, edges.ticks, nodes.name, visited.node FROM edges"
-                " JOIN nodes ON nodes.id = edges.to_node"
-                " LEFT JOIN visited ON visited.node = edges.to_node"
-                " WHERE edges.from_node = ?",
-                (place,),
-            ).fetchall(),
-        )
-        return tuple(
-            sorted(
-                (Exit(Direction(row[0]), NodeId(row[1]), row[3], row[2], row[4] is not None) for row in rows),
-                key=lambda way: _DIRECTION_ORDER[way.direction],
-            )
-        )
-
-    def visited(self) -> tuple[NodeId, ...]:
-        """The places a clone has been, in ascending node ID order."""
-        rows = cast("list[tuple[int]]", self._conn.execute("SELECT node FROM visited ORDER BY node").fetchall())
-        return tuple(NodeId(row[0]) for row in rows)
-
-    def is_visited(self, place: NodeId) -> bool:
-        row = cast(
-            "tuple[int] | None", self._conn.execute("SELECT node FROM visited WHERE node = ?", (place,)).fetchone()
-        )
-        return row is not None
-
-    def place(self, node: NodeId) -> Place:
-        row = cast(
-            "tuple[int, str, str, int] | None",
-            self._conn.execute("SELECT id, name, description, water FROM nodes WHERE id = ?", (node,)).fetchone(),
-        )
-        assert row is not None, f"no place {node}"
-        return Place(NodeId(row[0]), row[1], row[2], bool(row[3]))
-
-    def home(self) -> Place:
-        """Where the current clone woke."""
-        row = cast(
-            "tuple[int, str, str, int] | None",
-            self._conn.execute(
-                "SELECT nodes.id, nodes.name, nodes.description, nodes.water FROM runs"
-                " JOIN nodes ON nodes.id = runs.home"
-                " ORDER BY runs.n DESC LIMIT 1",
-            ).fetchone(),
-        )
-        assert row is not None, "no clone has woken"
-        return Place(NodeId(row[0]), row[1], row[2], bool(row[3]))
-
-    def items_at(self, place: NodeId) -> tuple[Item, ...]:
-        """The items lying in the open at PLACE, in ID order."""
-        rows = cast(
-            "list[tuple[int, str, int]]",
-            self._conn.execute(
-                "SELECT id, kind, drinks FROM items WHERE node = ? AND hidden = 0 ORDER BY id", (place,)
-            ).fetchall(),
-        )
-        return tuple(Item(ItemId(row[0]), ItemKind(row[1]), row[2]) for row in rows)
-
-    def carried(self) -> tuple[Item, ...]:
-        """What the current clone carries, in ID order."""
-        rows = cast(
-            "list[tuple[int, str, int]]",
-            self._conn.execute(
-                "SELECT id, kind, drinks FROM items WHERE holder ="
-                " (SELECT pc FROM runs ORDER BY n DESC LIMIT 1) ORDER BY id"
-            ).fetchall(),
-        )
-        return tuple(Item(ItemId(row[0]), ItemKind(row[1]), row[2]) for row in rows)
-
-    def next_hidden(self, place: NodeId) -> Item | None:
-        """The hidden item at PLACE with the lowest ID, or None when nothing is hidden there any more."""
-        row = cast(
-            "tuple[int, str, int] | None",
-            self._conn.execute(
-                "SELECT id, kind, drinks FROM items WHERE node = ? AND hidden = 1 ORDER BY id LIMIT 1", (place,)
-            ).fetchone(),
-        )
-        return None if row is None else Item(ItemId(row[0]), ItemKind(row[1]), row[2])
-
-    def searched_bare(self, place: NodeId) -> bool:
-        """Whether the current clone has searched PLACE until nothing was left."""
-        row = cast(
-            "tuple[int] | None",
-            self._conn.execute(
-                "SELECT node FROM searched_bare WHERE run = (SELECT max(n) FROM runs) AND node = ?", (place,)
-            ).fetchone(),
-        )
-        return row is not None
-
-    def places(self) -> tuple[PlaceWithKind, ...]:
-        """Every place with its kind, in node ID order."""
-        rows = cast("list[tuple[int, str]]", self._conn.execute("SELECT id, kind FROM nodes ORDER BY id").fetchall())
-        return tuple(PlaceWithKind(NodeId(row[0]), PlaceKind(row[1])) for row in rows)
-
-    def clocks(self) -> tuple[ClockState, ...]:
-        """The hazard clocks as they stand, in `Clock` order."""
-        rows = cast(
-            "list[tuple[str, int, int, int]]",
-            self._conn.execute("SELECT clock, stage, since, progress FROM clocks").fetchall(),
-        )
-        standing = {Clock(row[0]): ClockState(Clock(row[0]), row[1], Tick(row[2]), row[3]) for row in rows}
-        return tuple(standing[clock] for clock in Clock)
-
-    def signs_at(self, place: NodeId) -> tuple[Sign, ...]:
-        """The signs in PLACE, in clock then stage order."""
-        rows = cast(
-            "list[tuple[str, int]]",
-            self._conn.execute("SELECT clock, stage FROM signs WHERE node = ?", (place,)).fetchall(),
-        )
-        return _signs(rows)
-
-    def signs_seen(self) -> tuple[Sign, ...]:
-        """The signs the current clone has come across, in clock then stage order."""
-        rows = cast(
-            "list[tuple[str, int]]",
-            self._conn.execute("SELECT clock, stage FROM signs_seen WHERE run = (SELECT max(n) FROM runs)").fetchall(),
-        )
-        return _signs(rows)
-
-    def bodies_at(self, place: NodeId) -> tuple[Body, ...]:
-        """Every clone that died in PLACE, oldest first, with how long ago it died, in ticks."""
-        rows = cast(
-            "list[tuple[int, int]]",
-            self._conn.execute(
-                "SELECT n, (SELECT tick FROM world) - died FROM runs WHERE death_node = ? AND died IS NOT NULL"
-                " ORDER BY n",
-                (place,),
-            ).fetchall(),
-        )
-        return tuple(Body(run=row[0], ticks=row[1]) for row in rows)
+class Npc:
+    name: str
+    location: str
+    disposition: str
+    description: str
+    goals: str
+    gm_secrets: str
 
 
-@final
-class Txn(View):
-    """Write access for one timed action, inside one SQLite transaction. Recording a fact is the only way to change
-    the world: `record` applies the fact and appends it to the log."""
+@dataclass(frozen=True, slots=True)
+class Grave:
+    id: int
+    character_name: str
+    location: str
+    cause_of_death: str
+    day: int
+    gear: tuple[str, ...]
 
-    def __init__(self, conn: sqlite3.Connection, dice: Dice) -> None:
-        super().__init__(conn)
-        self._dice = dice
-        self._rolls: Counter[tuple[Key, ...]] = Counter()
-        self._facts: list[Fact] = []
-        self._logged: list[LogEntry] = []
 
-    @property
-    def facts(self) -> tuple[Fact, ...]:
-        return tuple(self._facts)
+@dataclass(frozen=True, slots=True)
+class EventRecord:
+    id: int
+    day: int
+    phase: str
+    kind: str
+    summary: str
 
-    @property
-    def logged(self) -> tuple[LogEntry, ...]:
-        return tuple(self._logged)
 
-    def record(self, fact: Fact) -> None:
-        _apply(self._conn, fact)
-        entry = LogEntry(self.tick(), _kind(fact), json.dumps(dataclasses.asdict(fact)))
-        self._conn.execute(
-            "INSERT INTO log (tick, kind, payload) VALUES (?, ?, ?)", (entry.tick, entry.kind, entry.payload)
-        )
-        self._facts.append(fact)
-        self._logged.append(entry)
-
-    def roll(self, odds: Odds, purpose: str, *key: Key) -> bool:
-        """Roll against ODDS, as in `txn.roll(odds, "search", place)`, and log it. The draw is keyed by PURPOSE, KEY,
-        and the current tick, so no other roll can shift it."""
-        keyed = (purpose, self.tick(), *key)
-        repeat = self._rolls[keyed]  # the same key rolled twice in one action gets a fresh draw
-        self._rolls[keyed] += 1
-        value = self._dice.stream("roll", *keyed, repeat).random()
-        success = value < odds.chance
-        self.record(Rolled(purpose, key, odds, odds.chance, value, success))
-        return success
-
-    def stream(self, purpose: str, *key: Key) -> Stream:
-        """A generator for draws that aren't chances, such as worldgen's choices. Unlike `roll`, the key doesn't
-        include the tick: add it to KEY for a draw made during play."""
-        return self._dice.stream(purpose, *key)
+@dataclass(frozen=True, slots=True)
+class ChatMessage:
+    id: int
+    role: str
+    content: str
 
 
 @final
 class Store:
-    """An open world file, read-only except inside `transaction`."""
+    """Thin SQLite wrapper for one campaign file."""
 
-    def __init__(self, conn: sqlite3.Connection) -> None:
-        self._conn = conn
-        self._conn.execute("PRAGMA query_only = ON")
-
-    @classmethod
-    def create(cls, path: Path) -> Self:
-        """Make an empty world file at PATH, which must not exist yet."""
-        assert not path.exists(), f"{path} already exists"
-        try:
-            conn = _connect(path)
-            conn.executescript(_SCHEMA)
-        except sqlite3.Error as error:
-            raise WorldError(f"can't create a world at {path}: {error}") from error
-        return cls(conn)
-
-    @classmethod
-    def open(cls, path: Path) -> Self:
-        """Open the world file at PATH, refusing anything this version of the game can't play."""
-        try:
-            conn = _connect(path)
-        except sqlite3.Error as error:
-            raise WorldError(f"can't open {path}: {error}") from error
-        try:
-            row = cast("tuple[int] | None", conn.execute("SELECT schema_version FROM world").fetchone())
-        except sqlite3.DatabaseError as error:  # not SQLite at all, or SQLite without our tables
-            conn.close()
-            raise WorldError(f"{path} is not a Vat-Born world") from error
-        if row is None:
-            conn.close()
-            raise WorldError(f"{path} is not a Vat-Born world")
-        if row[0] != SCHEMA_VERSION:
-            conn.close()
-            raise WorldError(
-                f"{path} was made by another version of the game (schema {row[0]}, not {SCHEMA_VERSION}); "
-                "start a new world"
-            )
-        return cls(conn)
-
-    def view(self) -> View:
-        return View(self._conn)
-
-    @contextmanager
-    def transaction(self, dice: Dice) -> Generator[Txn]:
-        """One timed action: everything it records commits together, or not at all."""
-        self._conn.execute("PRAGMA query_only = OFF")
-        self._conn.execute("BEGIN IMMEDIATE")
-        try:
-            yield Txn(self._conn, dice)
-        except BaseException:
-            self._conn.execute("ROLLBACK")
-            raise
-        else:
-            self._conn.execute("COMMIT")
-        finally:
-            self._conn.execute("PRAGMA query_only = ON")
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(path)
+        self._conn.execute("PRAGMA journal_mode = WAL")
+        self._conn.execute("PRAGMA foreign_keys = ON")
 
     def close(self) -> None:
         self._conn.close()
 
+    def is_initialized(self) -> bool:
+        row = cast(
+            "tuple[str] | None",
+            self._conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'meta'").fetchone(),
+        )
+        return row is not None
 
-def _connect(path: Path) -> sqlite3.Connection:
-    conn = sqlite3.connect(path, autocommit=True)
-    conn.execute("PRAGMA foreign_keys = ON")
-    return conn
+    def verify_schema(self) -> None:
+        if not self.is_initialized():
+            raise StoreError(f"{self.path}: not an initialized campaign database")
+        row = cast(
+            "tuple[str] | None",
+            self._conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone(),
+        )
+        if row is None or row[0] != str(SCHEMA_VERSION):
+            found = row[0] if row else "unknown"
+            raise StoreError(f"{self.path}: unsupported schema version {found} (expected {SCHEMA_VERSION})")
+
+    def initialize(
+        self,
+        *,
+        setting: Setting,
+        char_name: str,
+        char_background: str,
+        stats: dict[Stat, int],
+    ) -> None:
+        if self.is_initialized():
+            raise StoreError(f"{self.path}: campaign already exists")
+        now = _now_iso()
+        with self._conn:
+            self._conn.executescript(_SCHEMA)
+            self._conn.execute("INSERT INTO meta (key, value) VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),))
+            self._conn.execute(
+                """
+                INSERT INTO campaign (
+                    id, setting_slug, setting_title, setting_prompt, respawn_note,
+                    starting_place, day, phase, created_at
+                ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    setting.slug,
+                    setting.title,
+                    setting.prompt,
+                    setting.respawn_note,
+                    setting.starting_place,
+                    setting.starting_day,
+                    setting.starting_phase,
+                    now,
+                ),
+            )
+            self._conn.execute(
+                """
+                INSERT INTO places (name, description, connections_json, visited, notes, gm_secrets)
+                VALUES (?, ?, ?, 1, '', '')
+                """,
+                (
+                    setting.starting_place,
+                    setting.starting_place_description,
+                    json.dumps(list(setting.starting_connections)),
+                ),
+            )
+            for conn_name in setting.starting_connections:
+                self._conn.execute(
+                    """
+                    INSERT OR IGNORE INTO places (name, description, connections_json, visited, notes, gm_secrets)
+                    VALUES (?, '', ?, 0, '', '')
+                    """,
+                    (conn_name, json.dumps([setting.starting_place])),
+                )
+            for clock in setting.starting_clocks:
+                self._conn.execute(
+                    """
+                    INSERT INTO clocks (name, kind, filled, segments, visible, description)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (clock.name, clock.kind, clock.filled, clock.segments, int(clock.visible), clock.description),
+                )
+            for note in setting.starting_gm_notes:
+                self._conn.execute(
+                    "INSERT INTO gm_notes (key, text) VALUES (?, ?)",
+                    (note.key, note.text),
+                )
+            self._insert_character(
+                name=char_name,
+                background=char_background,
+                location=setting.starting_place,
+                stats=stats,
+                supply=setting.starting_supply,
+                inventory=list(setting.starting_gear),
+            )
+
+    def create_character(
+        self,
+        *,
+        name: str,
+        background: str,
+        stats: dict[Stat, int],
+        supply: int,
+        inventory: list[str],
+        location: str | None = None,
+    ) -> Character:
+        info = self.campaign()
+        loc = location if location is not None else info.starting_place
+        with self._conn:
+            char_id = self._insert_character(
+                name=name,
+                background=background,
+                location=loc,
+                stats=stats,
+                supply=supply,
+                inventory=inventory,
+            )
+            self.record_event("new_character", f"{name} enters play at {loc}.", {"character_id": char_id})
+        return self.character()
+
+    def _insert_character(
+        self,
+        *,
+        name: str,
+        background: str,
+        location: str,
+        stats: dict[Stat, int],
+        supply: int,
+        inventory: list[str],
+    ) -> int:
+        cursor = self._conn.execute(
+            """
+            INSERT INTO characters (
+                name, background, location, grit, cunning, nerve, wit,
+                wounds, supply, inventory_json, conditions_json, alive, cause_of_death
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, '[]', 1, '')
+            """,
+            (
+                name,
+                background,
+                location,
+                stats[Stat.GRIT],
+                stats[Stat.CUNNING],
+                stats[Stat.NERVE],
+                stats[Stat.WIT],
+                max(0, min(supply, MAX_SUPPLY)),
+                json.dumps(inventory),
+            ),
+        )
+        assert cursor.lastrowid is not None
+        return cursor.lastrowid
+
+    def campaign(self) -> CampaignInfo:
+        row = cast(
+            "tuple[str, str, str, str, str, int, str] | None",
+            self._conn.execute(
+                """
+                SELECT setting_slug, setting_title, setting_prompt, respawn_note, starting_place, day, phase
+                FROM campaign WHERE id = 1
+                """
+            ).fetchone(),
+        )
+        if row is None:
+            raise StoreError("Campaign row missing")
+        return CampaignInfo(*row)
+
+    def character(self) -> Character:
+        row = cast(
+            "tuple[int, str, str, str, int, int, int, int, int, int, str, str, int, str] | None",
+            self._conn.execute(
+                """
+                SELECT id, name, background, location, grit, cunning, nerve, wit,
+                       wounds, supply, inventory_json, conditions_json, alive, cause_of_death
+                FROM characters ORDER BY id DESC LIMIT 1
+                """
+            ).fetchone(),
+        )
+        if row is None:
+            raise StoreError("No character found in campaign")
+        return Character(
+            id=row[0],
+            name=row[1],
+            background=row[2],
+            location=row[3],
+            grit=row[4],
+            cunning=row[5],
+            nerve=row[6],
+            wit=row[7],
+            wounds=row[8],
+            supply=row[9],
+            inventory=_load_str_tuple(row[10]),
+            conditions=_load_str_tuple(row[11]),
+            alive=bool(row[12]),
+            cause_of_death=row[13],
+        )
+
+    def update_character(
+        self,
+        *,
+        wounds_delta: int = 0,
+        supply_delta: int = 0,
+        add_items: list[str] | None = None,
+        remove_items: list[str] | None = None,
+        add_conditions: list[str] | None = None,
+        remove_conditions: list[str] | None = None,
+    ) -> Character:
+        char = self.character()
+        new_wounds = max(0, min(MAX_WOUNDS, char.wounds + wounds_delta))
+        new_supply = max(0, min(MAX_SUPPLY, char.supply + supply_delta))
+        inv = list(char.inventory)
+        for item in add_items or ():
+            clean = item.strip()
+            if clean:
+                inv.append(clean)
+        for item in remove_items or ():
+            _remove_case_insensitive(inv, item)
+        conds = list(char.conditions)
+        for cond in add_conditions or ():
+            clean = cond.strip()
+            if clean and not any(existing.lower() == clean.lower() for existing in conds):
+                conds.append(clean)
+        for cond in remove_conditions or ():
+            _remove_case_insensitive(conds, cond)
+        alive = char.alive and new_wounds < MAX_WOUNDS
+        cause = char.cause_of_death
+        with self._conn:
+            self._conn.execute(
+                """
+                UPDATE characters
+                SET wounds = ?, supply = ?, inventory_json = ?, conditions_json = ?, alive = ?, cause_of_death = ?
+                WHERE id = ?
+                """,
+                (new_wounds, new_supply, json.dumps(inv), json.dumps(conds), int(alive), cause, char.id),
+            )
+            if char.alive and not alive:
+                self._record_grave(char.name, char.location, "succumbed to wounds", inv)
+        return self.character()
+
+    def kill_character(self, cause: str) -> Character:
+        char = self.character()
+        if not char.alive:
+            return char
+        with self._conn:
+            self._conn.execute(
+                "UPDATE characters SET alive = 0, wounds = ?, cause_of_death = ? WHERE id = ?",
+                (MAX_WOUNDS, cause.strip(), char.id),
+            )
+            self._record_grave(char.name, char.location, cause.strip(), list(char.inventory))
+            self.record_event("death", f"{char.name} died at {char.location}: {cause.strip()}.", {"cause": cause})
+        return self.character()
+
+    def _record_grave(self, name: str, location: str, cause: str, gear: list[str]) -> None:
+        info = self.campaign()
+        self._conn.execute(
+            "INSERT INTO graves (character_name, location, cause_of_death, day, gear_json) VALUES (?, ?, ?, ?, ?)",
+            (name, location, cause, info.day, json.dumps(gear)),
+        )
+
+    def advance_time(self, *, days: int = 0, phase: str | None = None) -> tuple[int, str]:
+        info = self.campaign()
+        new_day = max(1, info.day + days)
+        if phase is not None and phase.lower() in PHASES:
+            new_phase = phase.lower()
+        elif days == 0:
+            idx = PHASES.index(info.phase) if info.phase in PHASES else 0
+            next_idx = (idx + 1) % len(PHASES)
+            if next_idx == 0:
+                new_day += 1
+            new_phase = PHASES[next_idx]
+        else:
+            new_phase = info.phase
+        with self._conn:
+            self._conn.execute("UPDATE campaign SET day = ?, phase = ? WHERE id = 1", (new_day, new_phase))
+        return new_day, new_phase
+
+    def move_to(
+        self,
+        *,
+        place_name: str,
+        description: str | None = None,
+        connections: list[str] | None = None,
+    ) -> Place:
+        char = self.character()
+        prev_loc = char.location
+        target = place_name.strip()
+        existing = self.get_place(target)
+        merged_conns = list(existing.connections) if existing else []
+        if prev_loc and prev_loc.lower() != target.lower():
+            _add_unique_ci(merged_conns, prev_loc)
+        for conn in connections or ():
+            if conn.strip():
+                _add_unique_ci(merged_conns, conn.strip())
+        fallback_desc = existing.description if existing else ""
+        final_desc = description.strip() if description and description.strip() else fallback_desc
+        notes = existing.notes if existing else ""
+        secrets = existing.gm_secrets if existing else ""
+        with self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO places (name, description, connections_json, visited, notes, gm_secrets)
+                VALUES (?, ?, ?, 1, ?, ?)
+                ON CONFLICT(name) DO UPDATE SET
+                    description = excluded.description,
+                    connections_json = excluded.connections_json,
+                    visited = 1
+                """,
+                (target, final_desc, json.dumps(merged_conns), notes, secrets),
+            )
+            # Ensure reverse link on the departure place too.
+            if prev_loc and prev_loc.lower() != target.lower():
+                prev_place = self.get_place(prev_loc)
+                if prev_place is not None:
+                    prev_conns = list(prev_place.connections)
+                    _add_unique_ci(prev_conns, target)
+                    self._conn.execute(
+                        "UPDATE places SET connections_json = ? WHERE name = ?",
+                        (json.dumps(prev_conns), prev_place.name),
+                    )
+            self._conn.execute("UPDATE characters SET location = ? WHERE id = ?", (target, char.id))
+        place = self.get_place(target)
+        assert place is not None
+        return place
+
+    def upsert_place(
+        self,
+        *,
+        name: str,
+        description: str | None = None,
+        connections: list[str] | None = None,
+        notes: str | None = None,
+        gm_secrets: str | None = None,
+        visited: bool | None = None,
+    ) -> Place:
+        clean = name.strip()
+        existing = self.get_place(clean)
+        final_desc = description.strip() if description is not None else (existing.description if existing else "")
+        conns = list(existing.connections) if existing else []
+        for conn in connections or ():
+            if conn.strip():
+                _add_unique_ci(conns, conn.strip())
+        final_notes = notes.strip() if notes is not None else (existing.notes if existing else "")
+        final_secrets = gm_secrets.strip() if gm_secrets is not None else (existing.gm_secrets if existing else "")
+        final_visited = visited if visited is not None else (existing.visited if existing else False)
+        with self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO places (name, description, connections_json, visited, notes, gm_secrets)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(name) DO UPDATE SET
+                    description = excluded.description,
+                    connections_json = excluded.connections_json,
+                    visited = excluded.visited,
+                    notes = excluded.notes,
+                    gm_secrets = excluded.gm_secrets
+                """,
+                (clean, final_desc, json.dumps(conns), int(final_visited), final_notes, final_secrets),
+            )
+        place = self.get_place(clean)
+        assert place is not None
+        return place
+
+    def get_place(self, name: str) -> Place | None:
+        row = cast(
+            "tuple[str, str, str, int, str, str] | None",
+            self._conn.execute(
+                "SELECT name, description, connections_json, visited, notes, gm_secrets "
+                "FROM places WHERE lower(name) = lower(?)",
+                (name.strip(),),
+            ).fetchone(),
+        )
+        if row is None:
+            return None
+        return Place(row[0], row[1], _load_str_tuple(row[2]), bool(row[3]), row[4], row[5])
+
+    def places(self, *, visited_only: bool = False) -> list[Place]:
+        if visited_only:
+            rows = cast(
+                "list[tuple[str, str, str, int, str, str]]",
+                self._conn.execute(
+                    "SELECT name, description, connections_json, visited, notes, gm_secrets "
+                    "FROM places WHERE visited = 1 ORDER BY name ASC"
+                ).fetchall(),
+            )
+        else:
+            rows = cast(
+                "list[tuple[str, str, str, int, str, str]]",
+                self._conn.execute(
+                    "SELECT name, description, connections_json, visited, notes, gm_secrets "
+                    "FROM places ORDER BY visited DESC, name ASC"
+                ).fetchall(),
+            )
+        return [Place(r[0], r[1], _load_str_tuple(r[2]), bool(r[3]), r[4], r[5]) for r in rows]
+
+    def upsert_clock(
+        self,
+        *,
+        name: str,
+        kind: str = "threat",
+        segments: int = 6,
+        filled: int = 0,
+        visible: bool = True,
+        description: str = "",
+    ) -> Clock:
+        clean = name.strip()
+        valid_kind = kind if kind in {"threat", "progress"} else "threat"
+        segs = max(2, min(12, segments))
+        fill = max(0, min(segs, filled))
+        with self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO clocks (name, kind, filled, segments, visible, description)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(name) DO UPDATE SET
+                    kind = excluded.kind,
+                    filled = excluded.filled,
+                    segments = excluded.segments,
+                    visible = excluded.visible,
+                    description = excluded.description
+                """,
+                (clean, valid_kind, fill, segs, int(visible), description.strip()),
+            )
+        clock = self.get_clock(clean)
+        assert clock is not None
+        return clock
+
+    def tick_clock(self, *, name: str, delta: int = 1) -> Clock | None:
+        clock = self.get_clock(name)
+        if clock is None:
+            return None
+        new_filled = max(0, min(clock.segments, clock.filled + delta))
+        with self._conn:
+            self._conn.execute("UPDATE clocks SET filled = ? WHERE name = ?", (new_filled, clock.name))
+        return self.get_clock(clock.name)
+
+    def remove_clock(self, name: str) -> bool:
+        clock = self.get_clock(name)
+        if clock is None:
+            return False
+        with self._conn:
+            self._conn.execute("DELETE FROM clocks WHERE name = ?", (clock.name,))
+        return True
+
+    def get_clock(self, name: str) -> Clock | None:
+        row = cast(
+            "tuple[str, str, int, int, int, str] | None",
+            self._conn.execute(
+                "SELECT name, kind, filled, segments, visible, description FROM clocks WHERE lower(name) = lower(?)",
+                (name.strip(),),
+            ).fetchone(),
+        )
+        if row is None:
+            return None
+        return Clock(row[0], row[1], row[2], row[3], bool(row[4]), row[5])
+
+    def clocks(self, *, visible_only: bool = False) -> list[Clock]:
+        if visible_only:
+            rows = cast(
+                "list[tuple[str, str, int, int, int, str]]",
+                self._conn.execute(
+                    "SELECT name, kind, filled, segments, visible, description "
+                    "FROM clocks WHERE visible = 1 ORDER BY kind DESC, name ASC"
+                ).fetchall(),
+            )
+        else:
+            rows = cast(
+                "list[tuple[str, str, int, int, int, str]]",
+                self._conn.execute(
+                    "SELECT name, kind, filled, segments, visible, description FROM clocks ORDER BY kind DESC, name ASC"
+                ).fetchall(),
+            )
+        return [Clock(r[0], r[1], r[2], r[3], bool(r[4]), r[5]) for r in rows]
+
+    def upsert_npc(
+        self,
+        *,
+        name: str,
+        location: str | None = None,
+        disposition: str | None = None,
+        description: str | None = None,
+        goals: str | None = None,
+        gm_secrets: str | None = None,
+    ) -> Npc:
+        clean = name.strip()
+        existing = self.get_npc(clean)
+        final_loc = location.strip() if location is not None else (existing.location if existing else "")
+        fallback_disp = existing.disposition if existing else "neutral"
+        final_disp = disposition.strip() if disposition is not None else fallback_disp
+        final_desc = description.strip() if description is not None else (existing.description if existing else "")
+        final_goals = goals.strip() if goals is not None else (existing.goals if existing else "")
+        final_sec = gm_secrets.strip() if gm_secrets is not None else (existing.gm_secrets if existing else "")
+        with self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO npcs (name, location, disposition, description, goals, gm_secrets)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(name) DO UPDATE SET
+                    location = excluded.location,
+                    disposition = excluded.disposition,
+                    description = excluded.description,
+                    goals = excluded.goals,
+                    gm_secrets = excluded.gm_secrets
+                """,
+                (clean, final_loc, final_disp, final_desc, final_goals, final_sec),
+            )
+        npc = self.get_npc(clean)
+        assert npc is not None
+        return npc
+
+    def get_npc(self, name: str) -> Npc | None:
+        row = cast(
+            "tuple[str, str, str, str, str, str] | None",
+            self._conn.execute(
+                "SELECT name, location, disposition, description, goals, gm_secrets "
+                "FROM npcs WHERE lower(name) = lower(?)",
+                (name.strip(),),
+            ).fetchone(),
+        )
+        if row is None:
+            return None
+        return Npc(*row)
+
+    def npcs(self) -> list[Npc]:
+        rows = cast(
+            "list[tuple[str, str, str, str, str, str]]",
+            self._conn.execute(
+                "SELECT name, location, disposition, description, goals, gm_secrets FROM npcs ORDER BY name ASC"
+            ).fetchall(),
+        )
+        return [Npc(*row) for row in rows]
+
+    def set_gm_note(self, key: str, text: str) -> None:
+        clean_key = key.strip()
+        with self._conn:
+            if not text.strip():
+                self._conn.execute("DELETE FROM gm_notes WHERE key = ?", (clean_key,))
+            else:
+                self._conn.execute(
+                    "INSERT INTO gm_notes (key, text) VALUES (?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET text = excluded.text",
+                    (clean_key, text.strip()),
+                )
+
+    def gm_notes(self) -> dict[str, str]:
+        rows = cast(
+            "list[tuple[str, str]]",
+            self._conn.execute("SELECT key, text FROM gm_notes ORDER BY key ASC").fetchall(),
+        )
+        return dict(rows)
+
+    def graves(self) -> list[Grave]:
+        rows = cast(
+            "list[tuple[int, str, str, str, int, str]]",
+            self._conn.execute(
+                "SELECT id, character_name, location, cause_of_death, day, gear_json FROM graves ORDER BY id ASC"
+            ).fetchall(),
+        )
+        return [Grave(r[0], r[1], r[2], r[3], r[4], _load_str_tuple(r[5])) for r in rows]
+
+    def record_event(self, kind: str, summary: str, detail: dict[str, object] | None = None) -> None:
+        info = self.campaign()
+        self._conn.execute(
+            "INSERT INTO events (day, phase, kind, summary, detail_json) VALUES (?, ?, ?, ?, ?)",
+            (info.day, info.phase, kind, summary, json.dumps(detail or {})),
+        )
+        self._conn.commit()
+
+    def recent_events(self, limit: int = 15) -> list[EventRecord]:
+        rows = cast(
+            "list[tuple[int, int, str, str, str]]",
+            self._conn.execute(
+                "SELECT id, day, phase, kind, summary FROM events ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall(),
+        )
+        return [EventRecord(*row) for row in reversed(rows)]
+
+    def append_message(self, role: str, content: str) -> None:
+        with self._conn:
+            self._conn.execute(
+                "INSERT INTO messages (role, content, created_at) VALUES (?, ?, ?)",
+                (role, content, _now_iso()),
+            )
+
+    def recent_messages(self, limit: int = 32) -> list[ChatMessage]:
+        rows = cast(
+            "list[tuple[int, str, str]]",
+            self._conn.execute(
+                "SELECT id, role, content FROM messages ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall(),
+        )
+        return [ChatMessage(*row) for row in reversed(rows)]
 
 
-def _apply(conn: sqlite3.Connection, fact: Fact) -> None:
-    match fact:
-        case WorldCreated(seed=seed):
-            conn.execute(
-                "INSERT INTO world (id, seed, schema_version, tick) VALUES (1, ?, ?, 0)", (seed, SCHEMA_VERSION)
-            )
-        case PlaceAdded(place=place, layer=layer, kind=kind, name=name, description=description, water=water):
-            conn.execute(
-                "INSERT INTO nodes (id, layer, kind, name, description, water) VALUES (?, ?, ?, ?, ?, ?)",
-                (place, layer, kind, name, description, int(water)),
-            )
-        case CloneWoke(run=run, pc=pc, place=place):
-            conn.execute(
-                "INSERT INTO characters (id, kind, node, thirst, hunger, fatigue, wounds, breath)"
-                " VALUES (?, 'pc', ?, 0, 0, 0, 0, 0)",
-                (pc, place),
-            )
-            conn.execute(
-                "INSERT INTO runs (n, pc, home, started_tick) SELECT ?, ?, ?, tick FROM world", (run, pc, place)
-            )
-        case PathAdded(place=place, to=to, direction=direction, ticks=ticks):
-            conn.execute(
-                "INSERT INTO edges (from_node, to_node, direction, ticks) VALUES (?, ?, ?, ?)",
-                (place, to, direction, ticks),
-            )
-            conn.execute(
-                "INSERT INTO edges (from_node, to_node, direction, ticks) VALUES (?, ?, ?, ?)",
-                (to, place, direction.opposite, ticks),
-            )
-        case PcMoved(pc=pc, origin=origin, destination=destination):
-            moved = conn.execute(
-                "UPDATE characters SET node = ?, came_from = ? WHERE id = ? AND node = ?",
-                (destination, origin, pc, origin),
-            )
-            assert moved.rowcount == 1, f"character {pc} was not at {origin}"
-        case PlaceVisited(place=place):
-            # The primary key refuses a second row for one place, so recording a visit twice fails loudly.
-            conn.execute("INSERT INTO visited (node, tick) SELECT ?, tick FROM world", (place,))
-        case ItemHidden() | ItemFound() | ItemTaken() | ItemDropped():
-            _apply_items(conn, fact)
-        case Ate() | ItemFilled() | DrankFrom():
-            _apply_carried(conn, fact)
-        case PlaceSearchedBare(run=run, place=place):
-            conn.execute("INSERT INTO searched_bare (run, node, tick) SELECT ?, ?, tick FROM world", (run, place))
-        case ClockStarted() | ClockAdvanced() | SignLeft() | SignSeen() | RepairWorked() | AirRepaired():
-            _apply_clocks(conn, fact)
-        case PredatorAttacked() | PredatorDrivenOff() | PredatorRetreated() | PcEscaped():
-            _apply_predator(conn, fact)
-        case PcWounded(pc=pc, wounds=wounds) | WoundsChanged(pc=pc, wounds=wounds):
-            set_wounds = conn.execute("UPDATE characters SET wounds = ? WHERE id = ?", (wounds, pc))
-            assert set_wounds.rowcount == 1, f"no character {pc} to set the wounds of"
-        case BreathChanged(pc=pc, breath=breath):
-            set_breath = conn.execute("UPDATE characters SET breath = ? WHERE id = ?", (breath, pc))
-            assert set_breath.rowcount == 1, f"no character {pc} to grow breathless"
-        case PcDied(pc=pc, cause=cause, place=place):
-            died = conn.execute(
-                "UPDATE runs SET died = (SELECT tick FROM world), cause = ?, death_node = ?"
-                " WHERE n = (SELECT max(n) FROM runs) AND pc = ? AND died IS NULL",
-                (cause, place, pc),
-            )
-            assert died.rowcount == 1, f"character {pc} was not the current living clone"
-            conn.execute("DELETE FROM attack")  # any attack under way dies with the clone
-            # the body stays where it fell, and everything it carried lies in the open around it
-            conn.execute("UPDATE items SET node = ?, holder = NULL WHERE holder = ?", (place, pc))
-        case TimePassed(start=start, end=end):
-            assert end > start, "time only moves forward"
-            moved = conn.execute("UPDATE world SET tick = ? WHERE tick = ?", (end, start))
-            assert moved.rowcount == 1, f"time passed from tick {start}, which isn't now"
-        case NeedsChanged(pc=pc, thirst=thirst, hunger=hunger, fatigue=fatigue):
-            moved = conn.execute(
-                "UPDATE characters SET thirst = ?, hunger = ?, fatigue = ? WHERE id = ?",
-                (thirst, hunger, fatigue, pc),
-            )
-            assert moved.rowcount == 1, f"no character {pc} to grow needs in"
-        case Rolled():
-            pass  # a roll changes nothing by itself; what follows from it is a fact of its own
-        case _:
-            assert_never(fact)
+def _now_iso() -> str:
+    return datetime.now(tz=UTC).isoformat(timespec="seconds")
 
 
-def _apply_clocks(
-    conn: sqlite3.Connection, fact: ClockStarted | ClockAdvanced | SignLeft | SignSeen | RepairWorked | AirRepaired
-) -> None:
-    """Apply the hazard clocks' facts: a clock starts quiet, advances one stage at a time, leaves each stage's
-    sign, and is come across by a clone. A repair works its clock's progress along and, done, quiets it and
-    clears its signs and every clone's sightings of them."""
-    match fact:
-        case ClockStarted(clock=clock):
-            conn.execute(
-                "INSERT INTO clocks (clock, stage, since, progress) VALUES (?, 0, (SELECT tick FROM world), 0)",
-                (clock,),
-            )
-        case ClockAdvanced(clock=clock, stage=stage, at=at):
-            moved = conn.execute(
-                "UPDATE clocks SET stage = ?, since = ? WHERE clock = ? AND stage = ?",
-                (stage, at, clock, stage - 1),
-            )
-            assert moved.rowcount == 1, f"clock {clock} was not one stage below {stage}"
-        case SignLeft(clock=clock, stage=stage, place=place, at=at):
-            conn.execute("INSERT INTO signs (clock, stage, node, tick) VALUES (?, ?, ?, ?)", (clock, stage, place, at))
-        case SignSeen(run=run, clock=clock, stage=stage):
-            conn.execute(
-                "INSERT INTO signs_seen (run, clock, stage, tick) SELECT ?, ?, ?, tick FROM world",
-                (run, clock, stage),
-            )
-        case RepairWorked(progress=progress):
-            worked = conn.execute(
-                "UPDATE clocks SET progress = ? WHERE clock = ? AND progress < ?", (progress, Clock.AIR, progress)
-            )
-            assert worked.rowcount == 1, f"the air clock's progress already stood at {progress}"
-        case AirRepaired():
-            fixed = conn.execute(
-                "UPDATE clocks SET stage = 0, since = (SELECT tick FROM world), progress = 0 WHERE clock = ?",
-                (Clock.AIR,),
-            )
-            assert fixed.rowcount == 1, "no air clock to repair"
-            conn.execute("DELETE FROM signs WHERE clock = ?", (Clock.AIR,))
-            conn.execute("DELETE FROM signs_seen WHERE clock = ?", (Clock.AIR,))
-        case _:
-            assert_never(fact)
+def _load_str_tuple(raw: str) -> tuple[str, ...]:
+    parsed = cast("list[object]", json.loads(raw))
+    return tuple(str(x) for x in parsed)
 
 
-def _apply_items(conn: sqlite3.Connection, fact: ItemHidden | ItemFound | ItemTaken | ItemDropped) -> None:
-    """Apply the item facts: a thing hidden at worldgen, found by a search, taken up, or dropped."""
-    match fact:
-        case ItemHidden(item=item, kind=kind, place=place):
-            conn.execute(
-                "INSERT INTO items (id, kind, node, hidden, drinks) VALUES (?, ?, ?, 1, 0)", (item, kind, place)
-            )
-        case ItemFound(item=item, place=place):
-            found = conn.execute("UPDATE items SET hidden = 0 WHERE id = ? AND node = ? AND hidden = 1", (item, place))
-            assert found.rowcount == 1, f"item {item} was not hidden at {place}"
-        case ItemTaken(pc=pc, item=item, place=place):
-            took = conn.execute(
-                "UPDATE items SET node = NULL, holder = ? WHERE id = ? AND node = ? AND hidden = 0", (pc, item, place)
-            )
-            assert took.rowcount == 1, f"item {item} was not lying in the open at {place}"
-        case ItemDropped(pc=pc, item=item, place=place):
-            dropped = conn.execute(
-                "UPDATE items SET node = ?, holder = NULL WHERE id = ? AND holder = ?", (place, item, pc)
-            )
-            assert dropped.rowcount == 1, f"character {pc} was not carrying item {item}"
-        case _:
-            assert_never(fact)
+def _add_unique_ci(items: list[str], value: str) -> None:
+    if not any(existing.lower() == value.lower() for existing in items):
+        items.append(value)
 
 
-def _apply_predator(
-    conn: sqlite3.Connection, fact: PredatorAttacked | PredatorDrivenOff | PredatorRetreated | PcEscaped
-) -> None:
-    """Apply the attack's facts: the predator corners the PC, and then is driven off, retreats wounded, or loses
-    its hold as the PC escapes. Driving it off quiets its clock and clears its signs entirely; a retreat only
-    sets the clock back to its cries."""
-    match fact:
-        case PredatorAttacked(place=place, at=at):
-            conn.execute("INSERT INTO attack (id, node, tick) VALUES (1, ?, ?)", (place, at))
-        case PredatorDrivenOff():
-            _end_attack(conn)
-            quieted = conn.execute(
-                "UPDATE clocks SET stage = 0, since = (SELECT tick FROM world) WHERE clock = ?",
-                (Clock.PREDATOR,),
-            )
-            assert quieted.rowcount == 1, "no predator clock to quiet"
-            conn.execute("DELETE FROM signs WHERE clock = ?", (Clock.PREDATOR,))
-            conn.execute("DELETE FROM signs_seen WHERE clock = ?", (Clock.PREDATOR,))
-        case PredatorRetreated():
-            _end_attack(conn)
-            backed = conn.execute(
-                "UPDATE clocks SET stage = 3, since = (SELECT tick FROM world) WHERE clock = ?",
-                (Clock.PREDATOR,),
-            )
-            assert backed.rowcount == 1, "no predator clock to set back"
-            conn.execute("DELETE FROM signs_seen WHERE clock = ? AND stage = 4", (Clock.PREDATOR,))
-        case PcEscaped():
-            _end_attack(conn)
-        case _:
-            assert_never(fact)
-
-
-def _end_attack(conn: sqlite3.Connection) -> None:
-    """The attack is over: exactly one was under way."""
-    ended = conn.execute("DELETE FROM attack")
-    assert ended.rowcount == 1, "no attack was under way"
-
-
-def _apply_carried(conn: sqlite3.Connection, fact: Ate | ItemFilled | DrankFrom) -> None:
-    """Apply the facts that eat or drink what the PC carries: eating destroys the item and answers hunger, and
-    filling and drinking set the drinks in it. Each changes exactly the rows it must, or the assert fails the
-    action."""
-    match fact:
-        case Ate(pc=pc, item=item, hunger=hunger):
-            eaten = conn.execute("DELETE FROM items WHERE id = ? AND holder = ?", (item, pc))
-            assert eaten.rowcount == 1, f"character {pc} was not carrying item {item}"
-            fed = conn.execute("UPDATE characters SET hunger = ? WHERE id = ?", (hunger, pc))
-            assert fed.rowcount == 1, f"no character {pc} to feed"
-        case ItemFilled(item=item, drinks=drinks) | DrankFrom(item=item, drinks=drinks):
-            set_drinks = conn.execute(
-                "UPDATE items SET drinks = ? WHERE id = ? AND holder = (SELECT pc FROM runs ORDER BY n DESC LIMIT 1)",
-                (drinks, item),
-            )
-            assert set_drinks.rowcount == 1, f"item {item} was not carried by the clone"
-        case _:
-            assert_never(fact)
-
-
-def _kind(fact: Fact) -> str:
-    """The log's name for a fact: `TimePassed` is `time_passed`."""
-    return re.sub(r"(?<=[a-z])(?=[A-Z])", "_", type(fact).__name__).lower()
+def _remove_case_insensitive(items: list[str], target: str) -> None:
+    needle = target.strip().lower()
+    for idx, existing in enumerate(items):
+        if existing.lower() == needle:
+            del items[idx]
+            return

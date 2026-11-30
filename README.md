@@ -1,58 +1,67 @@
-# Vat-Born
+# Vat-Born (Thin-Harness Solo LLM DM)
 
-A text-first survival/base-building roguelike aboard a colony ship. The first slice is playable through death and
-the next clone (milestones M0 to M5 in the [build plan](docs/plan.md)):
+A lightweight terminal harness for playing solo tabletop RPGs with an LLM as the Dungeon Master.
 
-- Wake in a clone vat and explore the rooms around the vat bay, then the decks beyond the bulkhead, laid out by the
-  world's seed. `look`, `map`, and `where` (with the way home) take no time.
-- Time wears on the clone: thirst, hunger, and fatigue build and show in `status`. Drink at the tap in the vat bay,
-  rest or sleep, and eat what you find.
-- Search a place for what it hides, an hour at a time, against odds you can see, until it has nothing left. Take,
-  carry, and drop what you find; a canteen carries water, and a lamp helps a search.
-- Dangers gather in the background and show themselves in signs: a predator that leaves tracks, then a kill, then
-  cries in the night before it hunts, and an air recycler that falters before it fails. `status` names the dangers
-  you've come across, with their odds.
-- The hunting predator attacks a clone that lingers. Fight or flee, each a gamble whose odds you see before you
-  commit; wounds heal with time, and a third kills. When the air fails, breath runs short at home until you step out
-  to the decks, or repair the recycler, a long job that keeps its progress.
-- Death doesn't end the world. The body stays where it fell with everything it carried, the ship goes on for a day
-  or three, and the next clone wakes in the vat bay, knowing the map and nothing else.
+Code owns only the three things plain-chat LLM DMs struggle with:
+- **Un-fudgeable dice & solo oracle** — `2d6 + stat + mod` (PbtA / Blades-lite: 10+ Full Hit, 7–9 Partial Hit with a
+  cost, 6− Miss) plus an Ironsworn-style yes/no oracle.
+- **Persistent SQLite state** — character sheet (stats, wounds, supply, inventory, conditions), visited places & exits,
+  NPCs/factions, hidden GM notes, chat history, and permadeath graves/bones.
+- **Blades-style clocks** — visible and hidden 4–8 segment threat & progress clocks that force real pacing and
+  telegraphed danger.
 
-The Python engine owns world state, time, probabilities, rolls, and outcomes. A future LLM integration may parse
-player intent and narrate resolved events, but may not change the rules or state directly.
+The LLM owns everything else: framing scenes, adjudicating any creative player action, running NPCs, and narrating.
 
-## Playing
+*(The earlier deterministic roguelike engine build, M0–M5, is archived on branch `archive/vat-born-engine` and tag
+`archive-vat-born-engine`.)*
+
+## Bundled settings (`settings/`)
+
+Each setting is a plain Markdown file with `+++` TOML frontmatter — easy to edit or add your own:
+- `frontier-osr` — **The Grey Marches** (classic frontier D&D / OSR: border town, drowned barrows, factions)
+- `castaway` — **Wreck of the *Salt Petrel*** (Robinson Crusoe castaway survival on an uncharted island)
+- `vat-born` — **Vat-Born** (gritty colony ship, clone vats, failing air recycler, stalking predator, scavengers)
+
+## Setup & playing
+
+Requires [uv](https://docs.astral.sh/uv/) (Python 3.14) and an OpenAI-compatible API key (OpenRouter, OpenAI, or local
+LiteLLM).
 
 ```sh
-uv run vat-born                 # resume the last world you played, or start a new one
-uv run vat-born --seed 42       # play world 42, making it on first use
-uv run vat-born --world PATH    # play the world stored in PATH
+uv sync
+
+# OpenRouter (auto-uses https://openrouter.ai/api/v1):
+export OPENROUTER_API_KEY="sk-or-..."
+export DM_MODEL="anthropic/claude-sonnet-4.6"   # or any model slug
+
+# Or any OpenAI-compatible endpoint (e.g. local LiteLLM):
+# export DM_BASE_URL="http://localhost:4000/v1"
+# export DM_API_KEY="..."
+# export DM_MODEL="..."
+
+uv run vat-born                      # resume last campaign, or start a new one
+uv run vat-born --new -s castaway    # start a new Castaway campaign
+uv run vat-born --list-settings      # see available settings
+uv run vat-born --list-campaigns     # see saved campaigns
 ```
 
-Worlds are SQLite files in `$XDG_DATA_HOME/vat-born` (by default `~/.local/share/vat-born`), one per seed. Type
-`help` in the game for the commands.
+Campaigns are saved as SQLite files in `$XDG_DATA_HOME/vat-born/campaigns/` (default
+`~/.local/share/vat-born/campaigns/`).
+
+### In-game slash commands
+
+- `/status` (`/s`) — character sheet, stats, wounds, supply, inventory
+- `/clocks` (`/c`) — active visible threat & progress clocks
+- `/map` (`/m`) — visited places, exits, notes, and fallen characters
+- `/npcs` (`/n`) — known NPCs & dispositions
+- `/log` — recent dice rolls and events
+- `/newchar` — roll a new character into the same persistent world (keeping clocks & previous character's bones)
+- `/gm` — peek behind the GM screen (hidden clocks & GM notes)
+- `/help`, `/quit`
 
 ## Development
 
-Requires [uv](https://docs.astral.sh/uv/), which provides Python 3.14 and the pinned dev tools.
-
 ```sh
-uv sync                                                                # create .venv from uv.lock
-uv run ruff check --fix && uv run ruff format && uv run basedpyright   # lint, format, type-check
-uv run pytest                                                          # replay the scenario transcripts
-uv run pytest --regen                                                  # rewrite them after an intended change
-git config core.hooksPath .githooks                                    # once per clone: commits run all of it
+uv run ruff check --fix && uv run ruff format && uv run basedpyright
+uv run pytest
 ```
-
-Coding agents: read [AGENTS.md](AGENTS.md) first.
-
-## First slice
-
-- Seeded single-layer deck graph and vat spawn.
-- SQLite world state and append-only event log; replayable canned intents without a model.
-- Free observations versus timed actions; scheduler and interruptible long actions.
-- Explicit odds, telegraphed hazard clocks, and a small embodied base.
-- Permadeath, persistent world/bones, and respawn from a vat.
-
-Voice, additional layers, and AI-authored rules are deferred. See the [working design document](docs/design.md) for the
-full vision, and the [build plan](docs/plan.md) for the slice's decisions and build order.

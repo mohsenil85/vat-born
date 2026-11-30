@@ -1,13 +1,17 @@
 [project]
 name = "vat-born"
-version = "0.1.0"
-description = "A text-first colony-ship survival roguelike"
+version = "0.2.0"
+description = "Thin-harness solo RPG with an LLM DM, honest dice, clocks, and persistent SQLite state"
 readme = "README.md"
 requires-python = ">=3.14"
-dependencies = []
+dependencies = [
+    "openai>=3.60.0",
+    "rich>=15.0.0",
+]
 
 [project.scripts]
 vat-born = "vat_born.cli:main"
+dm = "vat_born.cli:main"
 
 [dependency-groups]
 dev = [
@@ -34,28 +38,21 @@ ignore = [
     "D",                          # docstrings where they add something, not on everything
     "TD", "FIX",                  # TODO comments are allowed
     "EM", "TRY003",               # `raise ValueError(f"...")` is fine
-    "S101",                       # assert is fine for invariants and type narrowing
+    "S101",                       # assert is fine for invariants and tests
     "PLR2004",                    # magic-value comparisons
-    "C901", "PLR0911", "PLR0912", # misfire on exhaustive `match` dispatch, which we want
-    "TC",                         # keep imports at runtime; no TYPE_CHECKING blocks
+    "C901", "PLR0911", "PLR0912", # dispatch functions can branch freely
+    "PLR0913", "PLR0915",         # tool dispatch & CLI helpers
+    "TC",                         # keep imports at runtime
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"src/vat_born/cli.py" = ["T201"]            # frontends print; the engine emits events
-"src/vat_born/dice.py" = ["S311", "TID251"] # the one module that wraps `random`, one keyed stream per draw
+"src/vat_born/cli.py" = ["T201"]
+"src/vat_born/dice.py" = ["S311"]
 
 [tool.ruff.lint.flake8-tidy-imports]
 ban-relative-imports = "all"
 
-[tool.ruff.lint.flake8-tidy-imports.banned-api]
-"random".msg = "Roll through the world's dice (Txn.roll, Txn.stream) so every draw is keyed and replays from the seed."
-"time".msg = "Game time is ticks (vat_born.clock); the wall clock must never affect an outcome."
-"datetime.date.today".msg = "Game time is ticks (vat_born.clock); the wall clock must never affect an outcome."
-"datetime.datetime.now".msg = "Game time is ticks (vat_born.clock); the wall clock must never affect an outcome."
-"datetime.datetime.today".msg = "Game time is ticks (vat_born.clock); the wall clock must never affect an outcome."
-"datetime.datetime.utcnow".msg = "Game time is ticks (vat_born.clock); the wall clock must never affect an outcome."
-
 [tool.basedpyright]
-typeCheckingMode = "recommended"          # every rule on; warnings fail the run too
-reportUnusedCallResult = false            # sqlite3's execute() returns a cursor nobody needs
-reportImplicitStringConcatenation = false # adjacent literals are how long prose wraps
+typeCheckingMode = "recommended"
+reportUnusedCallResult = false
+reportImplicitStringConcatenation = false
