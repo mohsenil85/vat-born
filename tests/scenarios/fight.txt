@@ -420,8 +420,6 @@ You're getting thirsty.
 You stop resting.
   | t1069 time_passed {"start": 1008, "end": 1069, "activity": "resting"}
   | t1069 needs_changed {"pc": 1, "thirst": 72, "hunger": 1069, "fatigue": 0}
-  | t1069 clock_advanced {"clock": "predator", "stage": 1, "at": 1030, "daily": 0.8, "forced": true}
-  | t1069 sign_left {"clock": "predator", "stage": 1, "place": 10, "at": 1030}
 > s
 You head south to the bulkhead.
 The bulkhead
@@ -520,8 +518,8 @@ You're getting thirsty.
 You stop resting.
   | t1225 time_passed {"start": 1158, "end": 1225, "activity": "resting"}
   | t1225 needs_changed {"pc": 1, "thirst": 72, "hunger": 1225, "fatigue": 0}
-  | t1225 clock_advanced {"clock": "predator", "stage": 2, "at": 1174, "daily": 0.8, "forced": true}
-  | t1225 sign_left {"clock": "predator", "stage": 2, "place": 16, "at": 1174}
+  | t1225 clock_advanced {"clock": "predator", "stage": 1, "at": 1174, "daily": 0.5, "forced": true}
+  | t1225 sign_left {"clock": "predator", "stage": 1, "place": 7, "at": 1174}
 > s
 You head south to the bulkhead.
 The bulkhead
@@ -629,8 +627,6 @@ You stop resting.
   | t1381 time_passed {"start": 1314, "end": 1381, "activity": "resting"}
   | t1381 needs_changed {"pc": 1, "thirst": 72, "hunger": 1381, "fatigue": 0}
   | t1381 breath_changed {"pc": 1, "breath": 0}
-  | t1381 clock_advanced {"clock": "predator", "stage": 3, "at": 1318, "daily": 0.8, "forced": true}
-  | t1381 sign_left {"clock": "predator", "stage": 3, "place": null, "at": 1318}
 > s
 You head south to the bulkhead.
 The bulkhead
@@ -679,33 +675,35 @@ Paths: north to the corridor at frame 12 (half an hour), south to the bulkhead (
   | t1392 breath_changed {"pc": 1, "breath": 8}
   | t1392 pc_moved {"pc": 1, "origin": 4, "destination": 5, "direction": "north", "place_name": "the corridor at frame 10"}
 > rest 30 days
-You rest two hours.
+You rest about 11 hours.
+It is now day 11, morning.
 You can breathe easily again.
 You feel rested.
-Somewhere out on the decks, something screams: a long, rising cry that ends too suddenly.
-You stop resting.
-  | t1404 time_passed {"start": 1392, "end": 1404, "activity": "resting"}
-  | t1404 needs_changed {"pc": 1, "thirst": 17, "hunger": 1404, "fatigue": 0}
-  | t1404 breath_changed {"pc": 1, "breath": 0}
-  | t1404 sign_seen {"run": 1, "clock": "predator", "stage": 3}
-> rest 30 days
-You rest about nine hours.
-It is now day 11, morning.
 You're getting thirsty.
 You stop resting.
-  | t1459 time_passed {"start": 1404, "end": 1459, "activity": "resting"}
+  | t1459 time_passed {"start": 1392, "end": 1459, "activity": "resting"}
   | t1459 needs_changed {"pc": 1, "thirst": 72, "hunger": 1459, "fatigue": 0}
+  | t1459 breath_changed {"pc": 1, "breath": 0}
+  | t1459 clock_advanced {"clock": "predator", "stage": 2, "at": 1441, "daily": 0.6, "forced": false}
+  | t1459 sign_left {"clock": "predator", "stage": 2, "place": 21, "at": 1441}
+> rest 30 days
+You rest 12 hours.
+It is now evening.
+You're very thirsty now.
+You stop resting.
+  | t1531 time_passed {"start": 1459, "end": 1531, "activity": "resting"}
+  | t1531 needs_changed {"pc": 1, "thirst": 144, "hunger": 1531, "fatigue": 0}
 > s
 You head south to the bulkhead.
 The bulkhead
 A pressure door twice your height stands half open between this section and the rest of the ship. Something on the far side has scored its paint in long, parallel lines.
 Paths: north to the corridor at frame 10 (half an hour), south to the vat bay (twenty minutes).
-  | t1462 time_passed {"start": 1459, "end": 1462, "activity": "walking"}
-  | t1462 needs_changed {"pc": 1, "thirst": 75, "hunger": 1462, "fatigue": 3}
-  | t1462 clock_advanced {"clock": "predator", "stage": 4, "at": 1462, "daily": 0.8, "forced": true}
-  | t1462 pc_moved {"pc": 1, "origin": 5, "destination": 4, "direction": "south", "place_name": "the bulkhead"}
+  | t1534 time_passed {"start": 1531, "end": 1534, "activity": "walking"}
+  | t1534 needs_changed {"pc": 1, "thirst": 147, "hunger": 1534, "fatigue": 3}
+  | t1534 pc_moved {"pc": 1, "origin": 5, "destination": 4, "direction": "south", "place_name": "the bulkhead"}
 > s
 You head south to the vat bay.
+It is now night.
 The vat bay
 It smells of brine and hot dust. Rows of clone vats line the walls, most of them dark; yours stands open, still dripping. A water tap juts from the wall by the door, its handle worn bright. Somewhere behind the bulkheads, something big hums, steady as breath.
 Now and then the hum behind the walls stutters, like a missed breath.
@@ -713,66 +711,54 @@ The air in here tastes stale and close.
 A red warning light pulses above the door.
 The hum behind the walls has stopped. The air is thick and still.
 Paths: north to the bulkhead (twenty minutes), east to the workshop, west to the storeroom.
-  | t1464 time_passed {"start": 1462, "end": 1464, "activity": "walking"}
-  | t1464 needs_changed {"pc": 1, "thirst": 77, "hunger": 1464, "fatigue": 5}
-  | t1464 breath_changed {"pc": 1, "breath": 2}
-  | t1464 pc_moved {"pc": 1, "origin": 4, "destination": 1, "direction": "south", "place_name": "the vat bay"}
+  | t1536 time_passed {"start": 1534, "end": 1536, "activity": "walking"}
+  | t1536 needs_changed {"pc": 1, "thirst": 149, "hunger": 1536, "fatigue": 5}
+  | t1536 breath_changed {"pc": 1, "breath": 2}
+  | t1536 pc_moved {"pc": 1, "origin": 4, "destination": 1, "direction": "south", "place_name": "the vat bay"}
 > drink
 You drink your fill.
 Your thirst is gone.
-  | t1465 time_passed {"start": 1464, "end": 1465, "activity": "drinking"}
-  | t1465 needs_changed {"pc": 1, "thirst": 0, "hunger": 1465, "fatigue": 6}
-  | t1465 breath_changed {"pc": 1, "breath": 3}
+  | t1537 time_passed {"start": 1536, "end": 1537, "activity": "drinking"}
+  | t1537 needs_changed {"pc": 1, "thirst": 0, "hunger": 1537, "fatigue": 6}
+  | t1537 breath_changed {"pc": 1, "breath": 3}
 > n
 You head north to the bulkhead.
 The bulkhead
 A pressure door twice your height stands half open between this section and the rest of the ship. Something on the far side has scored its paint in long, parallel lines.
 Paths: north to the corridor at frame 10 (half an hour), south to the vat bay (twenty minutes).
-  | t1467 time_passed {"start": 1465, "end": 1467, "activity": "walking"}
-  | t1467 needs_changed {"pc": 1, "thirst": 2, "hunger": 1467, "fatigue": 8}
-  | t1467 breath_changed {"pc": 1, "breath": 5}
-  | t1467 pc_moved {"pc": 1, "origin": 1, "destination": 4, "direction": "north", "place_name": "the bulkhead"}
+  | t1539 time_passed {"start": 1537, "end": 1539, "activity": "walking"}
+  | t1539 needs_changed {"pc": 1, "thirst": 2, "hunger": 1539, "fatigue": 8}
+  | t1539 breath_changed {"pc": 1, "breath": 5}
+  | t1539 pc_moved {"pc": 1, "origin": 1, "destination": 4, "direction": "north", "place_name": "the bulkhead"}
 > n
 You head north to the corridor at frame 10.
 You're short of breath.
 The corridor at frame 10
 A long corridor runs fore and aft under failing strip lights. Cold air moves along it, smelling of rust and old water.
 Paths: north to the corridor at frame 12 (half an hour), south to the bulkhead (half an hour), east to the cargo hold, west to the galley.
-  | t1470 time_passed {"start": 1467, "end": 1470, "activity": "walking"}
-  | t1470 needs_changed {"pc": 1, "thirst": 5, "hunger": 1470, "fatigue": 11}
-  | t1470 breath_changed {"pc": 1, "breath": 8}
-  | t1470 pc_moved {"pc": 1, "origin": 4, "destination": 5, "direction": "north", "place_name": "the corridor at frame 10"}
+  | t1542 time_passed {"start": 1539, "end": 1542, "activity": "walking"}
+  | t1542 needs_changed {"pc": 1, "thirst": 5, "hunger": 1542, "fatigue": 11}
+  | t1542 breath_changed {"pc": 1, "breath": 8}
+  | t1542 pc_moved {"pc": 1, "origin": 4, "destination": 5, "direction": "north", "place_name": "the corridor at frame 10"}
 > rest 30 days
-You rest about five hours.
-It is now afternoon.
+You rest about 11 hours.
+It is now day 12, morning.
 You can breathe easily again.
 You feel rested.
-Something huge comes at you out of the dark, all teeth and hooked claws: the predator!
-  | t1498 time_passed {"start": 1470, "end": 1498, "activity": "resting"}
-  | t1498 needs_changed {"pc": 1, "thirst": 33, "hunger": 1498, "fatigue": 0}
-  | t1498 breath_changed {"pc": 1, "breath": 0}
-  | t1498 predator_attacked {"place": 5, "at": 1498, "odds": {"base": 0.4, "modifiers": []}}
-  | t1498 sign_seen {"run": 1, "clock": "predator", "stage": 4}
+You're getting thirsty.
+You stop resting.
+  | t1609 time_passed {"start": 1542, "end": 1609, "activity": "resting"}
+  | t1609 needs_changed {"pc": 1, "thirst": 72, "hunger": 1609, "fatigue": 0}
+  | t1609 breath_changed {"pc": 1, "breath": 0}
 > flee
-Run for it? 50% to get away; if not, 70% to live through it, wounded. (yes or no)
+There's nothing to flee from.
 > yes
-Flee 50%: success.
-You tear free and run.
-You head south to the bulkhead.
-The bulkhead
-A pressure door twice your height stands half open between this section and the rest of the ship. Something on the far side has scored its paint in long, parallel lines.
-Paths: north to the corridor at frame 10 (half an hour), south to the vat bay (twenty minutes).
-  | t1498 rolled {"purpose": "flee", "key": [5], "odds": {"base": 0.5, "modifiers": []}, "chance": 0.5, "value": 0.1803051357540122, "success": true}
-  | t1498 pc_escaped {}
-  | t1501 time_passed {"start": 1498, "end": 1501, "activity": "walking"}
-  | t1501 needs_changed {"pc": 1, "thirst": 36, "hunger": 1501, "fatigue": 3}
-  | t1501 pc_moved {"pc": 1, "origin": 5, "destination": 4, "direction": "south", "place_name": "the bulkhead"}
+I don't know "yes". Type "help" for the commands.
 > status
-Day 11, afternoon. You are clone 1.
-You're starving.
-Something is hunting on the decks. An attack where you are: 10% a day.
+Day 12, morning. You are clone 1.
+You're thirsty and starving.
 The air recycler has failed. The air at home is going bad.
 > look
-The bulkhead
-A pressure door twice your height stands half open between this section and the rest of the ship. Something on the far side has scored its paint in long, parallel lines.
-Paths: north to the corridor at frame 10 (half an hour), south to the vat bay (twenty minutes).
+The corridor at frame 10
+A long corridor runs fore and aft under failing strip lights. Cold air moves along it, smelling of rust and old water.
+Paths: north to the corridor at frame 12 (half an hour), south to the bulkhead (half an hour), east to the cargo hold, west to the galley.

@@ -85,7 +85,13 @@ def _seed(text: str) -> int:
     if not text.isdecimal():
         msg = "a seed is a whole number, 0 or more"
         raise argparse.ArgumentTypeError(msg)
-    return int(text)
+    # Bound the text before conversion, including Python's limit on enormous integer strings.
+    digits = text.lstrip("0") or "0"
+    maximum = 2**63 - 1
+    if len(digits) > 19 or int(digits) > maximum:
+        msg = f"a seed must be between 0 and {maximum}"
+        raise argparse.ArgumentTypeError(msg)
+    return int(digits)
 
 
 def _open(world: Path | None, seed: int | None, content: Content) -> tuple[Game, Turn]:

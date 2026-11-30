@@ -151,7 +151,11 @@ A seeded, layered pipeline, run once per world and hidden from the player:
 - Variance tools, chosen per threat:
   - **PRD** (pseudo-random distribution, as in Warcraft 3 and Dota),
   - **a hard ceiling** (guaranteed by day N),
-  - **reset after the event fires.**
+  - **reset after the event fires.** Repairing the air recycler or driving the predator off starts a fresh
+    escalation cycle, including its daily rates and stage deadlines. A predator retreating to cries keeps its
+    current cycle rather than resetting fully.
+- A hunting predator can strike during every timed action, including travel and drinking; free actions do not
+  expose the clone to additional rolls.
 - **Exposure modifies the rate:** location, carried meat, light, noise. The base's defenses lower it.
 - **Telegraphing:** clocks escalate through visible stages (tracks → kill site → sounds at night) before the lethal stage becomes possible. This matters doubly with permadeath.
 

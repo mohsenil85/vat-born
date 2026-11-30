@@ -177,12 +177,17 @@ The orchestrator is also the integration tester (decided 2026-10-27). There are 
     set day whatever the rolls. The predator starts at 30% a day, rising 10 points a day to 80%, and hunts by day 9
     at the latest; the air recycler starts at 10%, rising 5 points a day to 50%, and fails by day 10;
   - **the predator** leaves tracks in a corridor, then a kill in a side room, then cries out at midnight, then
-    hunts. Hunting, it can attack anywhere: 40% a day out on the decks, 10% at home, 20 points more at night;
+    hunts. Hunting, it can attack anywhere during every timed action: 40% a day out on the decks, 10% at home,
+    20 points more at night. Confirmed before playtest: walking and drinking grant no immunity. An attack during
+    travel stops the move at its departure node;
   - **the air recycler**, the hum behind the vat bay, stutters, then the air goes stale, then a warning light comes
     on, all in the vat bay. Then it fails, and the home section's air goes bad: a new need, breath, builds there
     (short of breath after an hour, gasping after three, suffocating after five, dead after six) and eases out on
     the decks. `repair` at the vat bay fixes it, two hours' work for each stage it has reached, kept when
     interrupted, and the clock starts over;
+  - confirmed before playtest: repair and driving the predator off restart the daily escalation rate and stage
+    deadlines from a fresh cycle, not the world's age. Retreat to cries keeps the predator's existing cycle;
+    it stays near hunting. Death and respawn do not reset either cycle;
   - a clone learns of a clock from its signs. `status` lists each clock it knows of, by the worst sign it has seen,
     with today's odds that it grows worse, or for a hunting predator the odds of an attack where you are;
   - an attack stops whatever you're doing, and then it's `fight` or `flee`; nothing else will do. Both ask first,

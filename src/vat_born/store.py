@@ -69,7 +69,7 @@ def _signs(rows: list[tuple[str, int]]) -> tuple[Sign, ...]:
 
 # Bump this with any change to the schema. A world made under another version refuses to open: while worlds are
 # disposable there are no migrations.
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 
 _SCHEMA = """
 CREATE TABLE world (
@@ -154,6 +154,7 @@ CREATE TABLE clocks (
     clock TEXT PRIMARY KEY,
     stage INTEGER NOT NULL CHECK (stage BETWEEN 0 AND 4),
     since INTEGER NOT NULL,
+    cycle_start INTEGER NOT NULL,
     progress INTEGER NOT NULL CHECK (progress >= 0)
 ) STRICT;
 
@@ -219,6 +220,7 @@ class ClockState:
     stage: int
     since: Tick
     progress: int
+    cycle_start: Tick
 
 
 @dataclass(frozen=True, slots=True)
@@ -445,10 +447,12 @@ class View:
     def clocks(self) -> tuple[ClockState, ...]:
         """The hazard clocks as they stand, in `Clock` order."""
         rows = cast(
-            "list[tuple[str, int, int, int]]",
-            self._conn.execute("SELECT clock, stage, since, progress FROM clocks").fetchall(),
+            "list[tuple[str, int, int, int, int]]",
+            self._conn.execute("SELECT clock, stage, since, progress, cycle_start FROM clocks").fetchall(),
         )
-        standing = {Clock(row[0]): ClockState(Clock(row[0]), row[1], Tick(row[2]), row[3]) for row in rows}
+        standing = {
+            Clock(row[0]): ClockState(Clock(row[0]), row[1], Tick(row[2]), row[3], Tick(row[4])) for row in rows
+        }
         return tuple(standing[clock] for clock in Clock)
 
     def signs_at(self, place: NodeId) -> tuple[Sign, ...]:
@@ -685,7 +689,7 @@ def _apply_clocks(
     match fact:
         case ClockStarted(clock=clock):
             conn.execute(
-                "INSERT INTO clocks (clock, stage, since, progress) VALUES (?, 0, (SELECT tick FROM world), 0)",
+                "INSERT INTO clocks (clock, stage, since, progress, cycle_start) SELECT ?, 0, tick, 0, tick FROM world",
                 (clock,),
             )
         case ClockAdvanced(clock=clock, stage=stage, at=at):
@@ -708,7 +712,8 @@ def _apply_clocks(
             assert worked.rowcount == 1, f"the air clock's progress already stood at {progress}"
         case AirRepaired():
             fixed = conn.execute(
-                "UPDATE clocks SET stage = 0, since = (SELECT tick FROM world), progress = 0 WHERE clock = ?",
+                "UPDATE clocks SET stage = 0, since = (SELECT tick FROM world), "
+                "cycle_start = (SELECT tick FROM world), progress = 0 WHERE clock = ?",
                 (Clock.AIR,),
             )
             assert fixed.rowcount == 1, "no air clock to repair"
@@ -754,7 +759,8 @@ def _apply_predator(
         case PredatorDrivenOff():
             _end_attack(conn)
             quieted = conn.execute(
-                "UPDATE clocks SET stage = 0, since = (SELECT tick FROM world) WHERE clock = ?",
+                "UPDATE clocks SET stage = 0, since = (SELECT tick FROM world), "
+                "cycle_start = (SELECT tick FROM world) WHERE clock = ?",
                 (Clock.PREDATOR,),
             )
             assert quieted.rowcount == 1, "no predator clock to quiet"

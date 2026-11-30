@@ -8,7 +8,7 @@ only a clock that moves records a fact, carrying the chance it moved at. This is
 is logged".
 
 The threats the clocks climb toward are the hunt and the failing air. The hunt is built: once the predator's clock
-reaches its last stage it attacks a clone that lingers, at the odds in `attack_odds`. The air's failure is built
+reaches its last stage it can attack during every timed action, at the odds in `attack_odds`. The air's failure is built
 too: stage 4 leaves its sign like the rest, the home section's air goes bad, and a clone breathing it counts its
 breath away (`breath_level`, `breathe`) until it dies — unless the recycler is repaired, which takes
 `REPAIR_PER_STAGE` of work a stage.
@@ -69,7 +69,7 @@ def may_move(stage: int, since: Tick, at: Tick) -> bool:
 
 
 def due(clock: Clock, stage: int, at: Tick) -> bool:
-    """Whether STAGE's day has come by AT, so the clock reaches it for certain instead of rolling."""
+    """Whether STAGE's day has come by cycle-relative AT, reaching it for certain instead of rolling."""
     return game_time(at).day >= _PACES[clock].by[stage - 1]
 
 
@@ -107,7 +107,7 @@ def breathe(breath: int, *, bad_air: bool) -> int:
     return breath + 1 if bad_air else max(breath - _BREATH_RECOVERY, 0)
 
 
-# The hunting predator's daily odds of attacking a clone that lingers: base by where the clone is, and worse at
+# The hunting predator's daily odds of attacking during any timed action: base by where the clone is, and worse at
 # night, when the thing can see and the clone can't.
 _ATTACK_AT_HOME = 0.10
 _ATTACK_BEYOND_HOME = 0.40
@@ -115,7 +115,7 @@ _ATTACK_AT_NIGHT = Modifier("at night", 0.20)
 
 
 def attack_odds(*, at_home: bool, at_night: bool) -> Odds:
-    """The daily odds a hunting predator attacks a clone that lingers where it is (M4): the base rate by whether
+    """The daily odds a hunting predator attacks a clone where it is (M4): the base rate by whether
     the clone is in the home section, and the night's points on top when it is night."""
     base = _ATTACK_AT_HOME if at_home else _ATTACK_BEYOND_HOME
     return Odds(base, (_ATTACK_AT_NIGHT,) if at_night else ())

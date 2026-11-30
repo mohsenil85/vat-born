@@ -293,7 +293,9 @@ def _resolve_free(intent: FreeIntent, view: View, content: Content) -> tuple[Eve
                 # A predator the clone has seen hunting is a danger of striking where the PC is, not of growing
                 # worse; the air's failure can't grow worse either, so neither carries today's odds.
                 striking = _attack_odds(view, content, now) if clock is Clock.PREDATOR and worst == 4 else None
-                daily = None if worst == 4 else daily_chance(clock, now.day)
+                state = next(state for state in view.clocks() if state.clock is clock)
+                day = game_time(Tick(view.tick() - state.cycle_start)).day
+                daily = None if worst == 4 else daily_chance(clock, day)
                 dangers.append(Danger(clock, worst, daily, striking))
             return (
                 StatusReport(
@@ -401,10 +403,6 @@ _EXHAUSTED = Modifier("exhausted", -0.20)
 _WOUNDED = Modifier("wounded", -0.10)
 _BADLY_WOUNDED = Modifier("badly wounded", -0.20)
 
-# What the PC can be doing for the hunting predator to catch it lingering: anything but walking, drinking,
-# handling things, and eating — and fighting, which is its own gamble.
-_LINGERING = frozenset((Activity.WAITING, Activity.RESTING, Activity.SEARCHING, Activity.REPAIRING))
-
 # The predator, the bad air, thirst, and hunger, as the log names the causes of death.
 _THE_PREDATOR = "the predator"
 _BAD_AIR = "bad air"
@@ -510,7 +508,7 @@ class _Hazards:
     """The hazard clocks' side of one action's ticks: each clock as the ticks find it, the signs this clone has come
     across, and the facts to record once the ticks are done. The rolls that decide a move come from the keyed
     streams, not logged rolls — the exception to every roll being logged (hazards.py). Here too belongs the
-    predator's hunt: once its clock stands at the hunt, it may attack a clone that lingers. HERE None is the
+    predator's hunt: once its clock stands at the hunt, it may attack during any timed action. HERE None is the
     respawn gap, with nobody aboard: RUN is then the dead clone's, nothing is noticed, no cries are heard, and
     nobody is attacked."""
 
@@ -524,7 +522,7 @@ class _Hazards:
     facts: list[Fact]
     struck: bool = False
 
-    def turn(self, at: Tick, activity: Activity, reports: list[Report]) -> bool:
+    def turn(self, at: Tick, reports: list[Report]) -> bool:
         """Each clock's turn at tick AT, in `Clock` order: it may move up a stage and leave its sign, which the clone
         notices if it is left right where the clone is, and the cries carry at midnight once the predator is far
         enough along. Then the predator's own turn: hunting, it may attack. Returns whether something happened the
@@ -534,12 +532,12 @@ class _Hazards:
             state = self.clocks[clock]
             standing = state
             if may_move(state.stage, state.since, at):
-                day = game_time(at).day
-                daily = daily_chance(clock, day)
-                certain = due(clock, state.stage + 1, at)
+                elapsed = Tick(at - state.cycle_start)
+                daily = daily_chance(clock, game_time(elapsed).day)
+                certain = due(clock, state.stage + 1, elapsed)
                 if certain or self.txn.stream("clock", clock, at).random() < tick_chance(daily):
                     stage = state.stage + 1
-                    standing = ClockState(clock, stage, at, state.progress)
+                    standing = ClockState(clock, stage, at, state.progress, state.cycle_start)
                     self.facts.append(ClockAdvanced(clock, stage, at, daily, certain))
                     if stage < 4 or clock is Clock.AIR:
                         # every stage leaves a sign but the hunt, which the attack itself announces
@@ -559,7 +557,7 @@ class _Hazards:
                     self.seen.add(cries)
                 stopped = True
             self.clocks[clock] = standing
-        if self.here is not None and self._strikes(activity, at):
+        if self.here is not None and self._strikes(at):
             self.struck = True
             reports.append(Attacked())
             odds = attack_odds(at_home=self.at_home, at_night=game_time(at).phase is Phase.NIGHT)
@@ -571,12 +569,12 @@ class _Hazards:
             return True
         return stopped
 
-    def _strikes(self, activity: Activity, at: Tick) -> bool:
-        """Whether the predator attacks at tick AT. Only a clone that lingers is exposed, only one attack is
+    def _strikes(self, at: Tick) -> bool:
+        """Whether the predator attacks at tick AT. Every timed action is exposed, only one attack is
         under way at a time, and with nobody aboard there is no one to attack. Like the clocks' rolls, the draw
         comes from a keyed stream and is logged only when it fires, in the fact it causes (hazards.py)."""
         hunting = self.clocks[Clock.PREDATOR].stage >= 4
-        if self.here is None or not hunting or activity not in _LINGERING or self.txn.attack() is not None:
+        if self.here is None or not hunting or self.txn.attack() is not None:
             return False
         odds = attack_odds(at_home=self.at_home, at_night=game_time(at).phase is Phase.NIGHT)
         return self.txn.stream("attack", at).random() < tick_chance(odds.chance)
@@ -624,7 +622,7 @@ def _pass(txn: Txn, ticks: int, content: Content, activity: Activity, *, interru
             reports.append(WoundsHealed(wound_level(healing)))
         wounds = healing
         breath, suffocating = _breath_turn(breath, at_home=at_home, clocks=hazards.clocks, reports=reports)
-        noticed = hazards.turn(at, activity, reports)  # every clock takes its turn every tick, whatever the needs did
+        noticed = hazards.turn(at, reports)  # every clock takes its turn every tick, whatever the needs did
         needs = stepped
         if hazards.struck:  # the predator has the PC: the action stops, even on its last tick, attack or nothing
             break
@@ -675,7 +673,7 @@ def _gap(txn: Txn, ticks: int, content: Content) -> None:
     passed = 0
     for _ in range(ticks):
         passed += 1
-        hazards.turn(Tick(start + passed), Activity.DEAD, noticed)
+        hazards.turn(Tick(start + passed), noticed)
     assert not noticed, "with nobody aboard, nothing comes to anyone's notice"
     txn.record(TimePassed(start, Tick(start + passed), Activity.DEAD))
     for fact in hazards.facts:
@@ -700,6 +698,8 @@ def _walk(txn: Txn, content: Content, way: Exit) -> tuple[Report, ...]:
     """Walk a path: its ticks, the move, the first visit, the signs at the far end, and a look around."""
     place = txn.pc_place()
     reports = _pass(txn, way.ticks, content, Activity.WALKING, interruptible=False)
+    if txn.attack() is not None:
+        return reports  # caught en route: stay at the departure node, where the attack was recorded
     txn.record(PcMoved(txn.pc(), place.id, way.to, way.direction, way.place_name))
     if not txn.is_visited(way.to):
         txn.record(PlaceVisited(way.to))
@@ -725,11 +725,13 @@ def _fight(txn: Txn, content: Content) -> tuple[Report, ...]:
     place = txn.attack()
     if place is None:
         return (NothingToFight(),)
+    odds = _gamble(_FIGHT_BASE, txn)
+    survive = None if wound_level(txn.wounds()) == 2 else _gamble(_SURVIVE_BASE, txn)
     reports = _pass(txn, 1, content, Activity.FIGHTING, interruptible=False)
-    if txn.roll(_gamble(_FIGHT_BASE, txn), "fight", place):
+    if txn.roll(odds, "fight", place):
         txn.record(PredatorDrivenOff())
         return reports
-    return _mauled(txn, place, reports)
+    return _mauled(txn, place, reports, survive)
 
 
 def _flee(txn: Txn, content: Content) -> tuple[Report, ...]:
@@ -738,18 +740,20 @@ def _flee(txn: Txn, content: Content) -> tuple[Report, ...]:
     place = txn.attack()
     if place is None:
         return (NothingToFlee(),)
+    survive = None if wound_level(txn.wounds()) == 2 else _gamble(_SURVIVE_BASE, txn)
     if txn.roll(_gamble(_FLEE_BASE, txn), "flee", place):
         txn.record(PcEscaped())
         return _run(txn, content)
     reports = _pass(txn, 1, content, Activity.FIGHTING, interruptible=False)
-    return _mauled(txn, place, reports)
+    return _mauled(txn, place, reports, survive)
 
 
-def _mauled(txn: Txn, place: NodeId, reports: tuple[Report, ...]) -> tuple[Report, ...]:
+def _mauled(txn: Txn, place: NodeId, reports: tuple[Report, ...], survive: Odds | None) -> tuple[Report, ...]:
     """The predator got its teeth in. A badly wounded clone has no third wound to spare: it dies with no roll to
     save it. Otherwise, a roll to live through it wounded, after which the predator retreats to its cries; a clone
     that dies leaves it hunting."""
-    if wound_level(txn.wounds()) == 2 or not txn.roll(_gamble(_SURVIVE_BASE, txn), "survive", place):
+    # Honor the confirmed stakes even if the action's tick changed fatigue or healed a wound.
+    if survive is None or not txn.roll(survive, "survive", place):
         txn.record(PcDied(txn.pc(), _THE_PREDATOR, place))
         return reports
     wounds = take_wound(txn.wounds())
