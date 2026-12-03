@@ -5,13 +5,17 @@ description = "Thin-harness solo RPG with an LLM DM, honest dice, clocks, and pe
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
+    "fastapi>=0.165.0",
     "openai>=3.60.0",
     "rich>=15.0.0",
+    "uvicorn>=0.55.0",
 ]
 
 [project.scripts]
 vat-born = "vat_born.cli:main"
+vat-born-web = "vat_born.web:main"
 dm = "vat_born.cli:main"
+dm-web = "vat_born.web:main"
 
 [dependency-groups]
 dev = [

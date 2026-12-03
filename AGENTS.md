@@ -30,7 +30,11 @@ uv run pytest
 - `src/vat_born/dm.py`: System prompt builder, live world snapshot, and OpenAI-compatible tool-calling loop.
 - `src/vat_born/cli.py`: Rich terminal REPL, campaign/setting picker, and instant `/status`, `/clocks`, `/map`, `/npcs`,
   `/log`, `/newchar`, `/gm` commands.
-- `tests/test_harness.py`: Fast model-free pytest coverage using a scripted fake chat backend.
+- `src/vat_born/voice.py`: Zero-dependency Wyoming TCP client for local P4 Whisper STT (`:10300`) and Kokoro TTS
+  (`:10210`), plus optional OpenAI TTS fallback.
+- `src/vat_born/web.py` & `src/vat_born/static/`: FastAPI server and mobile-first installable PWA sharing the same
+  SQLite campaign directory as the CLI.
+- `tests/test_harness.py` & `tests/test_web.py`: Fast model-free pytest coverage using scripted fake chat backends.
 
 ## Conventions
 

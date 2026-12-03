@@ -32,7 +32,7 @@ uv sync
 
 # OpenRouter (auto-uses https://openrouter.ai/api/v1):
 export OPENROUTER_API_KEY="sk-or-..."
-export DM_MODEL="anthropic/claude-sonnet-4.6"   # or any model slug
+export DM_MODEL="deepseek/deepseek-v4.1-flash"   # default; or any model slug
 
 # Or any OpenAI-compatible endpoint (e.g. local LiteLLM):
 # export DM_BASE_URL="http://localhost:4000/v1"
@@ -43,7 +43,20 @@ uv run vat-born                      # resume last campaign, or start a new one
 uv run vat-born --new -s castaway    # start a new Castaway campaign
 uv run vat-born --list-settings      # see available settings
 uv run vat-born --list-campaigns     # see saved campaigns
+uv run vat-born-web                  # launch mobile-first PWA on http://0.0.0.0:8765
 ```
+
+### Mobile PWA & local voice (`vat-born-web`)
+
+`uv run vat-born-web` serves an installable mobile-first PWA (Add to Home Screen on iOS/Android) sharing the exact same
+SQLite campaign files as the terminal REPL, with live segmented clocks, a slide-up Sheet/Clocks/Map/People drawer, and
+voice wired to your local P4 Wyoming services:
+
+- **STT:** `wyoming-faster-whisper` on `VOICE_HOST:10300` (default `192.168.1.46:10300`)
+- **TTS:** `wyoming-kokoro` on `VOICE_HOST:10210` (default `192.168.1.46:10210`, voice `bm_george`), or set
+  `TTS_BACKEND=openai` with `OPENAI_API_KEY` for `gpt-4o-mini-tts`.
+- **iOS mic note:** Safari requires HTTPS for browser mic capture on LAN IPs (pass `--ssl-cert` / `--ssl-key`, put it
+  behind Caddy/Tailscale HTTPS, or use iPhone's built-in keyboard dictation mic over plain HTTP).
 
 Campaigns are saved as SQLite files in `$XDG_DATA_HOME/vat-born/campaigns/` (default
 `~/.local/share/vat-born/campaigns/`).

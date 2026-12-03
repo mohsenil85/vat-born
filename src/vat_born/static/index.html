@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#15181C">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Solo DM">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon.svg">
+  <title>Vat-Born — Solo DM</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div id="app" class="app">
+    <header class="topbar">
+      <div class="topbar-main">
+        <button id="btn-campaigns" class="title-btn" type="button" aria-label="Switch campaign">
+          <span id="campaign-title" class="campaign-title">Solo DM</span>
+          <span id="campaign-sub" class="campaign-sub">Loading…</span>
+        </button>
+        <div class="topbar-actions">
+          <button id="btn-tts-toggle" class="icon-btn" type="button" title="Toggle read DM aloud" aria-pressed="false">
+            <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+              <path id="tts-waves" d="M15.54 8.46a5 5 0 0 1 0 7.07M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+            </svg>
+          </button>
+          <button id="btn-sheet" class="pill-btn" type="button">Sheet</button>
+        </div>
+      </div>
+      <div id="vitals-bar" class="vitals-bar" hidden>
+        <span id="vital-location" class="vital-loc"></span>
+        <div class="vital-stats">
+          <span id="vital-wounds" class="vital-chip"></span>
+          <span id="vital-supply" class="vital-chip"></span>
+        </div>
+      </div>
+      <div id="clock-strip" class="clock-strip" hidden></div>
+    </header>
+
+    <main id="chronicle" class="chronicle" aria-live="polite"></main>
+
+    <div id="dead-banner" class="dead-banner" hidden>
+      <p id="dead-text"></p>
+      <button id="btn-newchar-open" class="primary-btn" type="button">Roll new character</button>
+    </div>
+
+    <form id="composer" class="composer" autocomplete="off">
+      <button id="btn-mic" class="mic-btn" type="button" title="Tap to speak" aria-label="Tap to speak">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
+          <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+          <line x1="12" y1="19" x2="12" y2="23"></line>
+          <line x1="8" y1="23" x2="16" y2="23"></line>
+        </svg>
+        <span id="mic-timer" class="mic-timer" hidden>0:00</span>
+      </button>
+      <textarea id="input-action" class="action-input" rows="1" placeholder="What do you do?"></textarea>
+      <button id="btn-send" class="send-btn" type="submit" aria-label="Send action">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="12" y1="19" x2="12" y2="5"></line>
+          <polyline points="5 12 12 5 19 12"></polyline>
+        </svg>
+      </button>
+    </form>
+  </div>
+
+  <!-- Slide-up Reference & Settings Drawer -->
+  <div id="drawer-backdrop" class="backdrop" hidden></div>
+  <aside id="drawer" class="drawer" aria-hidden="true">
+    <div class="drawer-handle"></div>
+    <nav class="drawer-tabs" role="tablist">
+      <button class="tab-btn active" data-tab="sheet" type="button">Sheet</button>
+      <button class="tab-btn" data-tab="clocks" type="button">Clocks</button>
+      <button class="tab-btn" data-tab="map" type="button">Map</button>
+      <button class="tab-btn" data-tab="npcs" type="button">People</button>
+      <button class="tab-btn" data-tab="setup" type="button">Options</button>
+    </nav>
+    <div id="drawer-body" class="drawer-body"></div>
+  </aside>
+
+  <!-- Campaign Picker / New Campaign Modal -->
+  <div id="modal-backdrop" class="backdrop" hidden></div>
+  <section id="modal" class="modal" aria-hidden="true">
+    <div class="modal-head">
+      <h2 id="modal-title">Campaigns</h2>
+      <button id="btn-modal-close" class="icon-btn" type="button" aria-label="Close">✕</button>
+    </div>
+    <div id="modal-body" class="modal-body"></div>
+  </section>
+
+  <audio id="tts-audio" playsinline hidden></audio>
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

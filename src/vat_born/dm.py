@@ -12,7 +12,7 @@ from vat_born.dice import Dice
 from vat_born.store import MAX_SUPPLY, MAX_WOUNDS, Store
 from vat_born.tools import TOOL_SCHEMAS, Trace, execute_tool
 
-DEFAULT_MODEL = "anthropic/claude-sonnet-4.6"
+DEFAULT_MODEL = "deepseek/deepseek-v4.1-flash"
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 MAX_TOOL_STEPS = 12
 
@@ -86,7 +86,7 @@ class DMConfig:
         resolved_base = (
             base_url or os.environ.get("DM_BASE_URL", "").strip() or os.environ.get("OPENAI_BASE_URL", "").strip()
         )
-        if not resolved_base and openrouter_key and not dm_key and not openai_key:
+        if not resolved_base and not dm_key and openrouter_key:
             resolved_base = OPENROUTER_BASE_URL
         resolved_model = model or os.environ.get("DM_MODEL", "").strip() or DEFAULT_MODEL
         if not api_key and not resolved_base:
