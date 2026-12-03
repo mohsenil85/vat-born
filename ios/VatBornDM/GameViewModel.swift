@@ -21,7 +21,7 @@ enum TurnPhase: Equatable {
 
 @MainActor
 final class GameViewModel: ObservableObject {
-    @AppStorage("vb_server_url") var serverURL: String = "http://192.168.1.199:8765"
+    @AppStorage("vb_server_url") var serverURL: String = "http://192.168.1.57:8765"
     @AppStorage("vb_campaign") var selectedCampaign: String = ""
     @AppStorage("vb_voice") var selectedVoice: String = "bm_george"
     @AppStorage("vb_model") var selectedModel: String = ""

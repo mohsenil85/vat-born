@@ -478,7 +478,7 @@ private struct SettingsView: View {
         NavigationStack {
             Form {
                 Section("Server") {
-                    TextField("http://192.168.1.199:8765", text: $vm.serverURL)
+                    TextField("http://192.168.1.57:8765", text: $vm.serverURL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
