@@ -304,7 +304,7 @@ def create_app(
         try:
             active_model = DMConfig.from_env(model=default_model, base_url=base_url).model
         except RuntimeError:
-            active_model = default_model or os.environ.get("DM_MODEL", "").strip() or "deepseek/deepseek-v4.1-flash"
+            active_model = default_model or os.environ.get("DM_MODEL", "").strip() or "google/gemini-4-neon"
         settings = [
             {
                 "slug": s.slug,

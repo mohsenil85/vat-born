@@ -32,7 +32,7 @@ uv sync
 
 # OpenRouter (auto-uses https://openrouter.ai/api/v1):
 export OPENROUTER_API_KEY="sk-or-..."
-export DM_MODEL="deepseek/deepseek-v4.1-flash"   # default; or any model slug
+export DM_MODEL="google/gemini-4-neon"   # default; or any model slug
 
 # Or any OpenAI-compatible endpoint (e.g. local LiteLLM):
 # export DM_BASE_URL="http://localhost:4000/v1"

@@ -12,7 +12,7 @@ from vat_born.dice import Dice
 from vat_born.store import MAX_SUPPLY, MAX_WOUNDS, Store
 from vat_born.tools import TOOL_SCHEMAS, Trace, execute_tool
 
-DEFAULT_MODEL = "deepseek/deepseek-v4.1-flash"
+DEFAULT_MODEL = "google/gemini-4-neon"
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 MAX_TOOL_STEPS = 12
 
