@@ -19,7 +19,16 @@ from vat_born.dice import Dice, Stat
 from vat_born.dm import ChatBackend, DMConfig, OpenAIBackend, Session
 from vat_born.settings import SettingError, discover_settings, resolve_setting
 from vat_born.store import MAX_SUPPLY, MAX_WOUNDS, Store, StoreError
-from vat_born.voice import VoiceConfig, VoiceError, check_voice_status, list_voices, synthesize_wav, transcribe_wav
+from vat_born.tools import Trace
+from vat_born.voice import (
+    VoiceConfig,
+    VoiceError,
+    check_voice_status,
+    clean_markdown_for_speech,
+    list_voices,
+    synthesize_wav,
+    transcribe_wav,
+)
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 _OPENING_PROMPT = (
@@ -77,6 +86,32 @@ def _parse_stats(raw: dict[str, int] | None) -> dict[Stat, int]:
         val = raw.get(stat.value, defaults[stat])
         parsed[stat] = max(-2, min(3, int(val)))
     return parsed
+
+
+def _format_spoken_turn(reply: str, traces: list[Trace]) -> str:
+    """Build natural speech text for driving mode: brief roll/clock callouts followed by clean narration."""
+    callouts: list[str] = []
+    for trace in traces:
+        if trace.kind == "roll":
+            # Turn "Grit (+1) + 2d6 [4, 2] = 7 -> Partial Hit (standard) — pry open hatch" into crisp speech.
+            stat_match = re.match(r"^(\w+).+?=\s*(-?\d+)\s*->\s*([^(—]+)", trace.text)
+            if stat_match:
+                stat_name, total, outcome = stat_match.group(1), stat_match.group(2), stat_match.group(3).strip()
+                callouts.append(f"{stat_name} roll, {total}: {outcome}.")
+            else:
+                callouts.append(trace.text)
+        elif trace.kind in {"clock_full", "death"}:
+            callouts.append(trace.text)
+        elif trace.kind == "clock":
+            cleaned = re.sub(r"[●○]+", "", trace.text).replace("  ", " ").strip()
+            callouts.append(f"{cleaned}.")
+        elif trace.kind == "oracle":
+            oracle_match = re.match(r"^Oracle[^:]*:\s*([^—]+)", trace.text)
+            if oracle_match:
+                callouts.append(f"Oracle says {oracle_match.group(1).strip()}.")
+    spoken_reply = clean_markdown_for_speech(reply)
+    parts = [*callouts, spoken_reply] if spoken_reply else callouts
+    return " ".join(part.strip() for part in parts if part.strip())
 
 
 def _serialize_state(store: Store, *, include_gm: bool = False) -> dict[str, object]:
@@ -323,6 +358,7 @@ def create_app(
             return {
                 "campaign": slug,
                 "reply": reply,
+                "spoken_text": _format_spoken_turn(reply, traces),
                 "traces": [{"kind": t.kind, "text": t.text} for t in traces],
                 "state": _serialize_state(store),
             }
@@ -356,6 +392,7 @@ def create_app(
                 raise HTTPException(status_code=502, detail=f"LLM error: {exc}") from exc
             return {
                 "reply": reply,
+                "spoken_text": _format_spoken_turn(reply, traces),
                 "traces": [{"kind": t.kind, "text": t.text} for t in traces],
                 "state": _serialize_state(store),
             }
@@ -397,6 +434,7 @@ def create_app(
             reply, traces = session.run_turn(prompt, persist_user_message=False)
             return {
                 "reply": reply,
+                "spoken_text": _format_spoken_turn(reply, traces),
                 "traces": [{"kind": t.kind, "text": t.text} for t in traces],
                 "state": _serialize_state(store),
             }

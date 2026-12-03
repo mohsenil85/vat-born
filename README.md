@@ -58,6 +58,17 @@ voice wired to your local P4 Wyoming services:
 - **iOS mic note:** Safari requires HTTPS for browser mic capture on LAN IPs (pass `--ssl-cert` / `--ssl-key`, put it
   behind Caddy/Tailscale HTTPS, or use iPhone's built-in keyboard dictation mic over plain HTTP).
 
+### Native iOS Driving App (`ios/VatBornDM.xcodeproj`)
+
+A thin native SwiftUI app talking to `vat-born-web` for eyes-free driving over CarPlay Bluetooth / AirPods:
+
+- Background-safe `AVAudioSession` (works locked and over car Bluetooth HFP/A2DP; plain LAN/Tailscale HTTP allowed).
+- Hands-free auto-listen loop with silence-detection VAD and audio chimes, plus steering-wheel / AirPods Play-Pause
+  barge-in (`MPRemoteCommandCenter`) and Lock Screen / dashboard Now Playing vitals.
+- Reads dice rolls and clock ticks aloud before DM narration (`spoken_text`).
+- Open `ios/VatBornDM.xcodeproj` in Xcode (regenerate anytime with `cd ios && xcodegen generate`), select your Apple ID
+  under **Signing & Capabilities**, connect your iPhone, and hit Run.
+
 Campaigns are saved as SQLite files in `$XDG_DATA_HOME/vat-born/campaigns/` (default
 `~/.local/share/vat-born/campaigns/`).
 

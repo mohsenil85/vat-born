@@ -161,6 +161,9 @@ def test_web_pwa_campaign_lifecycle(tmp_path: Path) -> None:
     turn_data = cast("dict[str, object]", turn.json())
     assert len(cast("list[object]", turn_data["traces"])) == 1
     assert "brass key" in cast("str", turn_data["reply"])
+    spoken = cast("str", turn_data["spoken_text"])
+    assert "Wit roll" in spoken
+    assert "brass key" in spoken
 
     # Hidden GM notes stay hidden by default, appear only when requested.
     public_state = cast("dict[str, object]", client.get("/api/campaigns/marches-1").json())
